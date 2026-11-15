@@ -33,6 +33,10 @@ running XOR checksum of everything loaded (config bytes included) until
 `go`. See `lib/dual_loader.ml`, `test/test_tt_um_dual.ml` and
 `test/test_tt_um_dual_usb.ml` for the exact bit-level protocol and worked
 examples (SPI, I2C and USB low-speed receive run through these pins).
+`tools/tdasm/examples/` has assembler sources for every demonstrated
+program, including three protocols the chip was not designed for: a
+UART echo, a PS/2 keyboard to UART bridge and an SWD host reading the
+Arm debug port ID.
 
 ### Self-test (nothing attached)
 

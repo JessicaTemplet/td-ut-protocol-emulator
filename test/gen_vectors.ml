@@ -493,8 +493,364 @@ let sh_program =
 
 let sh_protocol_prog = Protocol_engine.[ emit_state ~pin:sh_pin ~level:true; fifo_pop_instr ]
 
+(* the copied modules below keep a few test-only values *)
+[@@@warning "-32"]
+
+(* ---- UART 8N1 echo at 115200 baud: copied verbatim from test_tt_um_dual_uart.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module Uart = struct
+  let rx = 0
+  let tx = 1
+  let ferr = 2
+  let clock_hz = 50_000_000.0
+  let baud = 115_200.0
+  let bit_cycles = clock_hz /. baud (* 434.03 *)
+
+  (* Wait payloads (prescale 0, so ticks are cycles). A "WAIT n; one
+     single-cycle instruction" step lasts n + 2 cycles, measured with this
+     bench (each echoed bit is exactly 434 cycles with t_bit = 432).
+     t_half puts the start-bit check, and so every later sample, at the
+     middle of the bit: the swept window is symmetric with it. *)
+  let t_bit = 432
+  let t_half = 213
+
+  let t_gate = 215 (* half a bit: 217 cycles per idle-gate sample *)
+  let gate_samples = 16 (* 8 bit times *)
+
+  let wait n = Engine.wait_edge ~pin:7 ~falling:true ~payload:n
+
+  (* A two-pass label assembler: [`L name] marks an address, [`I f] is one
+     word, [f] looking up label addresses. *)
+  let assemble items =
+    let tbl = Hashtbl.create 8 in
+    ignore
+      (List.fold_left
+         (fun a it -> match it with `L n -> Hashtbl.replace tbl n a; a | `I _ -> a + 1)
+         0 items);
+    let lbl n = try Hashtbl.find tbl n with Not_found -> failwith ("label " ^ n) in
+    List.filter_map (function `L _ -> None | `I f -> Some (f lbl)) items
+
+  let i w = `I (fun _ -> w)
+  let j f = `I f
+
+  (* The echo: start bit, the 8 bits µE1 pushed, stop bit, then on to [next]. *)
+  let send next =
+    [ i (Engine.emit_state ~pin:tx ~level:false) ]
+    @ List.concat (List.init 8 (fun _ -> [ i (wait t_bit); i (Engine.emit_tx ~pin:tx ()) ]))
+    @ [ i (wait t_bit)
+      ; i (Engine.emit_state ~pin:tx ~level:true)
+      ; i (wait t_bit)
+      ; j (fun l -> Engine.branch_flag ~flag:7 ~branch_if_set:false ~target:(l next)) (* flag 7 is always 0 *)
+      ]
+
+  let phys_prog =
+    assemble
+      ([ i (Engine.emit_state ~pin:ferr ~level:false); i (Engine.emit_state ~pin:tx ~level:true) ]
+      (* gate: RX must read high at 16 samples half a bit apart (8 bit times)
+         before a falling edge counts as a start bit. Inside a frame the line
+         is never high that long and then falls, so after the gate the next
+         falling edge is a real start bit: a line that is low or busy at
+         power-up, or after a framing error, cannot be misread. *)
+      @ [ `L "gate" ]
+      @ List.concat
+          (List.init gate_samples (fun _ ->
+               [ i (wait t_gate); j (fun l -> Engine.branch_cond ~pin:rx ~branch_if_high:false ~target:(l "gate")) ]))
+      @ [ `L "loop"
+        ; i (Engine.pipe_ctrl_ext ~reset:true ()) (* byte assembly starts clean *)
+        ; i (Engine.wait_edge ~pin:rx ~falling:true ~payload:0) (* start bit *)
+        ; i (wait t_half)
+        ; j (fun l -> Engine.branch_cond ~pin:rx ~branch_if_high:true ~target:(l "loop")) (* glitch *)
+        ]
+      @ List.concat (List.init 8 (fun _ -> [ i (wait t_bit); i (Engine.pipe_bit ~pin:rx) ]))
+      @ [ i (wait t_bit)
+        ; j (fun l -> Engine.branch_cond ~pin:rx ~branch_if_high:true ~target:(l "send")) (* stop bit high *)
+        ; i (Engine.emit_state ~pin:ferr ~level:true)
+        ]
+      (* framing error: the byte (already with µE1) is still echoed, then
+         the gate resynchronises before listening again *)
+      @ send "gate"
+      @ [ `L "send" ]
+      @ send "loop")
+
+  let protocol_prog =
+    Protocol_engine.
+      [ fifo_pop_instr
+      ; tx_echo ()
+      ; (* received bytes have bit 15 clear, so this always jumps *)
+        branch_word ~bit:15 ~branch_if_one:false ~target:0
+      ]
+end
+
+(* ---- PS/2 keyboard -> UART bridge: copied verbatim from test_tt_um_dual_ps2.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module Ps2 = struct
+  let clk_pin = 0
+  let data_pin = 1
+  let tx = 2
+  let perr = 3
+  let bit_cycles = 50_000_000.0 /. 115_200.0
+  let t_bit = 432 (* "WAIT n; one-cycle instruction" = n + 2 cycles, as in test_tt_um_dual_uart.ml *)
+  let half = 1500 (* keyboard clock half period: 30 us, 16.7 kHz, the fastest PS/2 allows *)
+  let setup = 250 (* DATA low to the start bit's falling edge: 5 us, the minimum *)
+  let inhibit_hold = 2500 (* the keyboard waits for CLK high this long (50 us) before a frame *)
+  let frame_cycles = setup + half + (10 * 2 * half)
+
+  let wait n = Engine.wait_edge ~pin:7 ~falling:true ~payload:n
+
+  (* Profile 0: CRC on, width 1, polynomial 1, init 0, residue 1 (odd
+     parity), LSB first; glitch filter 15 (an input change counts only after
+     15 stable cycles, 300 ns: noise on a long keyboard cable cannot make a
+     clock edge, and real PS/2 edges are microseconds apart). *)
+  let cfg_bytes = [ 0x08; 0xF0; 0; 1; 0; 0; 0; 1; 0 ]
+  let cfg_no_filter = [ 0x08; 0; 0; 1; 0; 0; 0; 1; 0 ]
+
+  (* [inhibit:false] replaces the per-frame inhibit with a no-op of the same
+     length, and [startup:false] drops the startup inhibit: the checks that
+     each is needed. *)
+  let phys_prog_with ?(startup = true) ~inhibit () =
+    let head =
+      Engine.[ release_pin ~pin:data_pin; emit_state ~pin:tx ~level:true ]
+      @ (if startup then
+           (* startup: hold CLK low for about 100 us, PS/2's host inhibit. A
+              keyboard that was part way through a frame at `go` abandons it
+              and sends that byte again later, so no frame is read from the
+              middle. *)
+           Engine.[ emit_state ~pin:clk_pin ~level:false ] @ List.init 5 (fun _ -> wait 1000)
+         else [])
+      @ Engine.[ release_pin ~pin:clk_pin ]
+    in
+    let loop = List.length head in
+    let frame =
+      Engine.
+        [ pipe_ctrl_ext ~reset:true () (* loop: byte and parity start clean *)
+        ; wait_edge ~pin:clk_pin ~falling:true ~payload:0 (* start bit *)
+        ; branch_cond ~pin:data_pin ~branch_if_high:true ~target:loop (* not a start bit *)
+        ]
+      @ List.concat
+          (List.init 9 (fun _ ->
+               (* 8 data bits, then parity; the byte goes to µE1 after the 8th *)
+               Engine.[ wait_edge ~pin:clk_pin ~falling:true ~payload:0; pipe_bit ~pin:data_pin ]))
+      @ Engine.
+          [ wait_edge ~pin:clk_pin ~falling:true ~payload:0 (* stop bit *)
+          ; (if inhibit then emit_state ~pin:clk_pin ~level:false (* inhibit: the keyboard holds its next byte *)
+             else release_pin ~pin:clk_pin)
+          ; pipe_status (* parity result to µE1 *)
+          ]
+    in
+    let uart =
+      Engine.[ emit_state ~pin:tx ~level:false ]
+      @ List.concat (List.init 8 (fun _ -> [ wait t_bit; Engine.emit_tx ~pin:tx () ]))
+      @ Engine.
+          [ wait t_bit
+          ; emit_state ~pin:tx ~level:true
+          ; wait t_bit
+          ; release_pin ~pin:clk_pin (* the keyboard may send again *)
+          ; branch_flag ~flag:7 ~branch_if_set:false ~target:loop
+          ]
+    in
+    head @ frame @ uart
+
+  let phys_prog = phys_prog_with ~inhibit:true ()
+
+  let protocol_prog =
+    let top = 1 in
+    Protocol_engine.
+      [ emit_state ~pin:perr ~level:false
+      ; fifo_pop_instr (* top: the data byte *)
+      ; branch_word ~bit:15 ~branch_if_one:true ~target:top (* a status word here: resync *)
+      ; tx_echo ()
+      ; fifo_pop_instr (* the status word *)
+      ; branch_word ~bit:0 ~branch_if_one:true ~target:top (* crc_ok: parity good *)
+      ; emit_state ~pin:perr ~level:true
+      ; branch_word ~bit:15 ~branch_if_one:true ~target:top (* status words have bit 15 set *)
+      ]
+end
+
+(* ---- SWD host reading DPIDR: copied verbatim from test_tt_um_dual_swd.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module Swd = struct
+  let swclk = 0
+  let swdio = 1
+  let tx = 2
+  let err = 3
+  let perr = 4
+  let bit_cycles = 50_000_000.0 /. 115_200.0
+  let t_bit = 432 (* "WAIT n; one-cycle instruction" = n + 2 cycles, as in test_tt_um_dual_uart.ml *)
+  let h = 8 (* SWCLK half period: WAIT 8 plus one instruction, about 2.2 MHz *)
+  let dpidr = 0x2BA01477
+  let request = 0xA5 (* start 1, DP, read, A[3:2] = 0, parity 1, stop 0, park 1; LSB first *)
+
+  (* Profile 0: CRC on, width 1, polynomial 1, init 0, residue 0 (even
+     parity), LSB first. The transmit pipe uses it too; with no CRC append
+     it is a plain LSB-first shifter. *)
+  let cfg_bytes = [ 0x08; 0; 0; 1; 0; 0; 0; 0; 0 ]
+
+  let counter_pin = 6 (* EMIT_TX target for the data-phase loop; open drain with 0xFF bytes, so never driven *)
+  let wait n = Engine.wait_edge ~pin:7 ~falling:true ~payload:n
+  let halt = Engine.wait_edge ~pin:7 ~falling:true ~payload:0
+  let tx_more = Engine.flag_tx_more
+
+  (* A two-pass label assembler: [`L name] marks an address, [`I f] is one
+     word, [f] looking up label addresses. *)
+  let assemble items =
+    let tbl = Hashtbl.create 8 in
+    ignore
+      (List.fold_left
+         (fun a it -> match it with `L n -> Hashtbl.replace tbl n a; a | `I _ -> a + 1)
+         0 items);
+    let lbl n = try Hashtbl.find tbl n with Not_found -> failwith ("label " ^ n) in
+    List.filter_map (function `L _ -> None | `I f -> Some (f lbl)) items
+
+  let i w = `I (fun _ -> w)
+  let j f = `I f
+
+  let idle_cell = List.map i Engine.[ emit_state ~pin:swclk ~level:false; wait h; emit_state ~pin:swclk ~level:true; wait h ]
+
+  (* a read cell: SWCLK low, sample just before the rising edge, then high *)
+  let read_cell instr =
+    List.map i Engine.[ emit_state ~pin:swclk ~level:false; wait h; instr; emit_state ~pin:swclk ~level:true; wait h ]
+
+  let phys_prog =
+    assemble
+      ([ i (Engine.emit_state ~pin:tx ~level:true); i (Engine.emit_state ~pin:swclk ~level:false) ]
+      (* wr: one host bit per pass; SWDIO changes while SWCLK is low *)
+      @ [ `L "wr"
+        ; i (Engine.emit_state ~pin:swclk ~level:false)
+        ; i (Engine.emit_tx ~pin:swdio ())
+        ; i (wait h)
+        ; i (Engine.emit_state ~pin:swclk ~level:true) (* the target samples here *)
+        ; i (wait h)
+        ; j (fun l -> Engine.branch_flag ~flag:tx_more ~branch_if_set:true ~target:(l "wr"))
+        ; i (Engine.release_pin ~pin:swdio) (* turnaround: the target drives next *)
+        ]
+      @ idle_cell
+      @ [ i (Engine.emit_state ~pin:swclk ~level:false)
+        ; i (wait h)
+        ; i (Engine.shift_in ~pin:swdio) (* ACK bit 0 *)
+        ; j (fun l -> Engine.branch_cond ~pin:swdio ~branch_if_high:false ~target:(l "notok"))
+        ; i (Engine.emit_state ~pin:swclk ~level:true)
+        ; i (wait h)
+        ]
+      @ read_cell (Engine.shift_in ~pin:swdio)
+      @ read_cell (Engine.shift_in_push ~pin:swdio) (* ACK to µE1 *)
+      (* data: 32 bits in a loop that ends when the transmit pipe has sent the
+         four 0xFF bytes µE1 pushed after OK (one EMIT_TX per pass, released
+         since it is open drain), then the parity bit *)
+      @ [ i (Engine.pipe_ctrl_ext ~reset:true ())
+        ; `L "dloop"
+        ; i (Engine.emit_state ~pin:swclk ~level:false)
+        ; i (wait h)
+        ; i (Engine.pipe_bit ~pin:swdio)
+        ; i (Engine.emit_tx ~open_drain:true ~pin:counter_pin ())
+        ; i (Engine.emit_state ~pin:swclk ~level:true)
+        ; i (wait h)
+        ; j (fun l -> Engine.branch_flag ~flag:tx_more ~branch_if_set:true ~target:(l "dloop"))
+        ]
+      @ read_cell (Engine.pipe_bit ~pin:swdio) (* parity *)
+      @ [ i Engine.pipe_status ]
+      @ idle_cell (* turnaround: the target lets go *)
+      @ [ i (Engine.emit_state ~pin:swdio ~level:false) ]
+      @ idle_cell @ idle_cell
+      @ [ `L "uart"; i (Engine.emit_state ~pin:tx ~level:false) ]
+      @ List.concat (List.init 8 (fun _ -> [ i (wait t_bit); i (Engine.emit_tx ~pin:tx ()) ]))
+      @ [ i (wait t_bit)
+        ; i (Engine.emit_state ~pin:tx ~level:true)
+        ; i (wait t_bit)
+        ; j (fun l -> Engine.branch_flag ~flag:tx_more ~branch_if_set:true ~target:(l "uart"))
+        ; i halt
+        ]
+      (* notok: WAIT or FAULT: finish the ACK, turn around, back to the send loop *)
+      @ [ `L "notok"; i (Engine.emit_state ~pin:swclk ~level:true); i (wait h) ]
+      @ read_cell (Engine.shift_in ~pin:swdio)
+      @ read_cell (Engine.shift_in_push ~pin:swdio)
+      @ idle_cell
+      @ [ j (fun l -> Engine.branch_flag ~flag:7 ~branch_if_set:false ~target:(l "wr")) ])
+
+  let protocol_prog =
+    let open Protocol_engine in
+    let bw ~bit ~one name = j (fun l -> branch_word ~bit ~branch_if_one:one ~target:(l name)) in
+    assemble
+      ([ i (emit_state ~pin:err ~level:false); i (emit_state ~pin:perr ~level:false) ]
+      @ List.init 7 (fun _ -> i (tx_push 0xFF)) (* line reset: 56 clocks of SWDIO high *)
+      @ [ i (tx_push 0x00) (* idle *)
+        ; i (tx_push ~last:true request)
+        ; `L "ack"
+        ; i fifo_pop_instr (* ACK bits 0, 1, 2 in word bits 2, 1, 0 *)
+        ; bw ~bit:2 ~one:false "notok"
+        ; bw ~bit:1 ~one:true "fail" (* OK is 001 *)
+        ; bw ~bit:0 ~one:true "fail"
+        ]
+      (* OK: count the 32 data bits for µE0's loop, forward the four data
+         bytes, then check parity *)
+      @ List.init 3 (fun _ -> i (tx_push 0xFF))
+      @ [ i (tx_push ~last:true 0xFF) ]
+      @ List.concat (List.init 4 (fun k -> [ i fifo_pop_instr; i (tx_echo ~last:(k = 3) ()) ]))
+      @ [ i fifo_pop_instr (* status word *)
+        ; bw ~bit:0 ~one:true "park" (* crc_ok: parity good *)
+        ; i (emit_state ~pin:perr ~level:true)
+        ; `L "park"
+        ; i fifo_pop_instr (* nothing more arrives *)
+        ; `L "notok" (* WAIT is ACK 010 *)
+        ; bw ~bit:1 ~one:false "fail"
+        ; bw ~bit:0 ~one:true "fail"
+        ; i (tx_push 0x00)
+        ; i (tx_push ~last:true request)
+        ; bw ~bit:1 ~one:true "ack" (* bit 1 is still set *)
+        ; `L "fail"
+        ; i (emit_state ~pin:err ~level:true)
+        ; i fifo_pop_instr
+        ])
+end
+
+[@@@warning "+32"]
+
 let () =
   match Array.to_list Sys.argv with
+  | [ _; "swd" ] ->
+    Printf.printf
+      "{
+  \"prescale\": 0,
+  \"cfg\": %s,
+  \"bit_cycles\": %.4f,
+  \"dpidr\": %d,
+  \"pins\": {\"swclk\": %d, \"swdio\": %d, \"tx\": %d, \"err\": %d, \"perr\": %d},
+  \"phys\": %s,
+  \"protocol\": %s
+}
+"
+      (json_list Swd.cfg_bytes) Swd.bit_cycles Swd.dpidr Swd.swclk Swd.swdio Swd.tx Swd.err Swd.perr
+      (json_list Swd.phys_prog) (json_list Swd.protocol_prog)
+  | [ _; "ps2" ] ->
+    Printf.printf
+      "{
+  \"prescale\": 0,
+  \"cfg\": %s,
+  \"bit_cycles\": %.4f,
+  \"half\": %d,
+  \"setup\": %d,
+  \"inhibit_hold\": %d,
+  \"pins\": {\"clk\": %d, \"data\": %d, \"tx\": %d, \"perr\": %d},
+  \"phys\": %s,
+  \"protocol\": %s,
+  \"frames\": [[28, true], [50, false], [90, true]]
+}
+"
+      (json_list Ps2.cfg_bytes) Ps2.bit_cycles Ps2.half Ps2.setup Ps2.inhibit_hold Ps2.clk_pin Ps2.data_pin
+      Ps2.tx Ps2.perr (json_list Ps2.phys_prog) (json_list Ps2.protocol_prog)
+  | [ _; "uart" ] ->
+    Printf.printf
+      "{
+  \"prescale\": 0,
+  \"bit_cycles\": %.4f,
+  \"idle_lead\": 4000,
+  \"pins\": {\"rx\": %d, \"tx\": %d, \"ferr\": %d},
+  \"phys\": %s,
+  \"protocol\": %s,
+  \"bytes\": %s
+}
+"
+      Uart.bit_cycles Uart.rx Uart.tx Uart.ferr (json_list Uart.phys_prog) (json_list Uart.protocol_prog)
+      (json_list [ 0x55; 0xA3 ])
   | [ _; "shadow" ] ->
     Printf.printf
       "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"pins\": {\"line\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"records\": [{\"end\": 0, \"pc\": 4, \"mask\": %d}, {\"end\": 1, \"pc\": 6}]\n}\n"

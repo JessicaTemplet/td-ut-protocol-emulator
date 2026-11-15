@@ -74,6 +74,8 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
   and CRC16 data in one run.
 - Done since (not yet hardened): per-edge resync for a real 1.5%-tolerant USB link (bit-clock recovery).
 - Done since (not yet hardened): Manchester decoding and 10 Mbit Ethernet receive.
+- Done since (programs only, nothing to re-harden): UART echo, a PS/2 keyboard to UART bridge, and an SWD host
+  reading DPIDR. See Build log section 17.
 - Not built: windowed interval validation (the glitch filter's second stage), CAN as a full program through the pins,
   and Ethernet transmit.
 
@@ -562,7 +564,64 @@ Reasons are in `docs/design/design_rationale.txt`, Deviation 14.
   powered `pnl` netlist, whose cells carry VDD/VSS pins the std-cell models do not declare; it now names the
   submission netlist, the one CI uses.)
 
-## 17. Practical notes
+## 17. Protocols the chip was not designed for: UART, PS/2, SWD
+
+Programs only: no RTL change, so `src/tt_um_dual.v` and the hardened layout are unchanged. Each protocol has a pin-level
+Cyclesim suite against an independent device model in the bench, a cocotb test on the shipped Verilog, vectors in
+`gl_test/`, and a `tdasm` example that assembles to exactly those vectors.
+
+- **UART 8N1 echo at 115200** (`test_tt_um_dual_uart`, `uart_echo.tds`; µE0 99 words, µE1 3). Timed waits, the bit
+  pipe and the transmit pipe on the all-zero default profile (no config bytes), µE1 relaying with `TX_ECHO`. A
+  "WAIT n; one single-cycle instruction" step lasts n + 2 cycles, so `WAIT 432` gives a 434-cycle bit. Measured: every
+  echoed edge within one clock of the 434.03-cycle grid; sender tolerance -5.50% to +5.25% in 0.25% steps (the limit
+  for a centred sample point is about 5.5%); a 150-cycle glitch rejected; a low stop bit raises FERR.
+  - Idle gate: at power-up and after a framing error, RX must read high at 16 samples half a bit apart (8 bit times)
+    before a falling edge counts as a start bit. Without it, a line that is low at `go` (nothing driving it yet) or a
+    host already mid-stream gives a wrong byte that looks valid. With it, RX low at `go` then frames straight away
+    drops at most the first and misreads none. Costs 32 words.
+  - Half duplex, a limit of the chip and not fixable in a program: µE1 has no timer, so only µE0 can time bits, and it
+    cannot receive while it sends. A host that sends back to back loses every other byte (checked: every byte that
+    does come back has the right value, and the next byte after a pause echoes). Hosts that wait for each echo, the
+    usual way to drive an echo or command interface, see no loss.
+- **PS/2 keyboard to UART bridge** (`test_tt_um_dual_ps2`, `ps2_uart.tds`; 55 and 8 words, 9 config bytes). Odd parity
+  is the bit pipe's CRC at width 1 (polynomial 1, residue 1). After each stop bit µE0 holds CLK low (PS/2's host
+  inhibit) while the byte goes out as UART. First version of the bench: the bridge passed with the inhibit removed,
+  because a 12.5 kHz keyboard leaves about 6,500 cycles between a stop bit and the next start bit, more than a UART byte
+  (4,342). The bench keyboard now runs at the fast end of the PS/2 timing (16.7 kHz, 5 us start-bit setup, 50 us
+  idle), where the gap is about 4,250 cycles, and the suite runs the same program without the inhibit as a control: it
+  garbles the stream (`1c f8 87 6b b0 80` for `1c f0 1c 5a 00 ff 80`).
+  - Start-up inhibit: CLK held low for 100 us after `go`. The keyboard model abandons a frame when the host pulls CLK
+    low before its 11th falling edge and sends that byte again, as a real keyboard does. Started part way through a
+    frame, the bridge forwards `29 1c f0` with one frame abandoned; without the start-up inhibit it reads the tail of
+    the frame as a byte (`11 1c f0`).
+  - Glitch filter at 15 cycles (300 ns; real PS/2 edges are microseconds apart), so noise on a long keyboard cable
+    cannot make a clock edge. With a 200 ns low spike in every CLK high phase the stream is exact; without the filter
+    the same spikes make every frame fail and the keyboard resends forever.
+- **SWD host reading DPIDR** (`test_tt_um_dual_swd`, `swd_dpidr.tds`; 95 and 38 words, 9 config bytes). µE1 pushes
+  the line reset, idle and request bytes; µE0 clocks them out with one loop on the transmit pipe's `more` flag. µE0
+  hands the three ACK bits to µE1, which reads on for OK, pushes the request again for WAIT (µE0's send loop stalls
+  until it arrives) and raises ERR otherwise. Data parity is even parity as a 1-bit CRC. The 32-bit data phase is one
+  loop too: after OK µE1 pushes four 0xFF bytes, and each pass sends one of their bits open drain to a spare pin, so
+  nothing is driven and `more` drops after exactly 32 passes. The first version unrolled it (248 words for µE0), which
+  left little room for a second program in the same load. Checked: OK, WAIT twice then OK (three requests), FAULT,
+  bad data parity, the spare pin never driven; in every run the host changes SWDIO only while SWCLK is low and never
+  drives it together with the target.
+- Found along the way, none in the chip:
+  - The first cocotb UART run echoed `d5` for `55`. Reproduced exactly in Cyclesim by removing that bench's idle lead:
+    loading leaves `uio_in` at 0, so a frame sent with no idle-high time first has no start edge to find. That is a
+    real-use problem too (a line not yet driven at `go`), which is what the idle gate above fixes.
+  - The SWD target model went straight back to idle after its response and took the pulled-up line in the
+    turnaround cycle for a start bit, so a WAIT retry failed. It now skips the turnaround cycle, as a CMSIS-DAP-style
+    host clocks it.
+  - `tdasm` refuses a label name used in both engines (`notok`), although a label can only be branched to from its
+    own engine. The SWD example names µE1's `not_ok`.
+- Mutations, run by hand (not in `run_tx_mutation_test.sh`): UART with `WAIT 430` (edges off the grid) and with the
+  half-bit wait at 60 (glitch accepted, tolerance -9.5% to +1.5%); SWD with the request's parity bit cleared, and with
+  µE1 treating WAIT as an error, and with the data counter one byte short. Each fails its suite.
+- `test/gen_vectors.ml` holds verbatim copies of the three programs (each test exe is self-contained);
+  `scripts/check_vector_copies.sh`, run by the regression, fails if a copy no longer matches its test.
+
+## 18. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.

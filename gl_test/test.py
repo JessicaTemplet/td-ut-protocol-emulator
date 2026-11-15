@@ -21,7 +21,7 @@ external device on uio.
     and uE1 raises PASS. The pad is toggled by the bench and must never be
     driven.
 
-Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow}_vectors.json (regenerate:
+Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,uart,ps2,swd}_vectors.json (regenerate:
 scripts/run_gen_vectors.sh).
 Written to run under cocotb 1.8 and 2.x.
 """
@@ -131,6 +131,218 @@ async def spi_master_through_real_pins(dut):
     expected_flag = (vec["slave_tx_byte"] >> 7) & 1
     assert (oe >> flag_pin) & 1 == 1, "DATA_FLAG pin is not driven"
     assert (out >> flag_pin) & 1 == expected_flag, "DATA_FLAG level wrong"
+
+
+@cocotb.test()
+async def uart_echo(dut):
+    """UART 8N1 at 115200: play each byte on RX, decode the echo on TX at its
+    bit centres, and check every TX edge lands within a cycle of a bit boundary."""
+    vec = vectors("uart_vectors.json")
+    pin = vec["pins"]
+    await load_and_go(dut, vec)
+
+    b = vec["bit_cycles"]
+    slot = int(22 * b)  # receive, echo, then a gap before the next frame
+    # A UART line idles high. The program waits for 8 bit times of idle RX
+    # before it takes a falling edge as a start bit (power-up and framing-error
+    # resync), so idle the line that long first.
+    dut.uio_in.value = 1 << pin["rx"]
+    await ClockCycles(dut.clk, vec["idle_lead"])
+    echoed, frame_start, prev_tx, samples, t = [], None, 1, {}, 0
+    for byte in vec["bytes"]:
+        for i in range(slot):
+            k = int(i / b)
+            level = 0 if k == 0 else (byte >> (k - 1)) & 1 if k <= 8 else 1
+            dut.uio_in.value = level << pin["rx"]
+            await RisingEdge(dut.clk)
+            await Timer(1, "ns")
+            resolved(dut, t, slot * len(vec["bytes"]))
+            assert (int(dut.uio_oe.value) >> pin["tx"]) & 1, "TX is not driven"
+            txl = (int(dut.uio_out.value) >> pin["tx"]) & 1
+            if frame_start is None:
+                if txl == 0 and prev_tx == 1:
+                    frame_start = t
+            else:
+                d = t - frame_start
+                if txl != prev_tx:
+                    k_edge = round(d / b)
+                    assert abs(d - k_edge * b) <= 1.0, f"TX edge {d} cycles into the frame is off the bit grid"
+                for k_bit in range(10):
+                    if d == int((k_bit + 0.5) * b):
+                        samples[k_bit] = txl
+                if d == int(9.5 * b):
+                    assert samples.get(0) == 0 and samples.get(9) == 1, "bad start or stop bit on TX"
+                    echoed.append(sum(samples[k] << (k - 1) for k in range(1, 9)))
+                    samples = {}
+                if d >= 10 * b:
+                    frame_start = None
+            prev_tx = txl
+            t += 1
+
+    assert echoed == vec["bytes"], f"echoed {[hex(x) for x in echoed]} != sent {[hex(x) for x in vec['bytes']]}"
+    oe, out = int(dut.uio_oe.value), int(dut.uio_out.value)
+    assert (oe >> pin["ferr"]) & 1 and not (out >> pin["ferr"]) & 1, "FERR should be driven low"
+
+
+@cocotb.test()
+async def ps2_to_uart_bridge(dut):
+    """PS/2 keyboard on open-drain CLK/DATA (wired AND with the chip), queuing
+    its frames back to back and obeying the host inhibit (including the chip's
+    100 us inhibit at start-up, and the CLK/DATA glitch filter that the config
+    turns on); check the UART bytes,
+    PERR on the bad-parity frame, and that the chip inhibits but never pulls CLK
+    low before a frame's 11th falling edge."""
+    vec = vectors("ps2_vectors.json")
+    pin = vec["pins"]
+    await load_and_go(dut, vec)
+
+    b, half, setup, hold = vec["bit_cycles"], vec["half"], vec["setup"], vec["inhibit_hold"]
+    frame_cycles = setup + half + 20 * half
+
+    def frame_bits(byte, parity_ok):
+        p = 1 - (bin(byte).count("1") & 1)
+        return [0] + [(byte >> i) & 1 for i in range(8)] + [p if parity_ok else 1 - p, 1]
+
+    queue = [frame_bits(x, ok) for x, ok in vec["frames"]]
+    bits, pos, in_frame, high_for = None, 0, False, 0
+    dev_clk = dev_data = host_clk = host_data = 1
+    uart, perr_after, start, prev_tx, samples = [], [], None, 1, {}
+    inhibited = False
+    t, tail = 0, 0
+    while not (not queue and not in_frame and tail > 20 * b):
+        if not queue and not in_frame:
+            tail += 1
+        line_clk = dev_clk & host_clk
+        if not in_frame:
+            high_for = high_for + 1 if line_clk else 0
+            if queue and high_for >= hold:
+                bits, pos, in_frame = queue.pop(0), 0, True
+        if in_frame:
+            # start bit: CLK high for `setup`, then low; later bits: high, then low, `half` each
+            if pos < setup + half:
+                k, high = 0, pos < setup
+            else:
+                k, ph = divmod(pos - setup - half, 2 * half)
+                k, high = k + 1, ph < half
+            if pos < frame_cycles:
+                dev_data, dev_clk = bits[k], 1 if high else 0
+                assert not (host_clk == 0 and (k < 10 or high)), "chip pulled CLK low mid-frame"
+                pos += 1
+            else:
+                dev_clk, dev_data, in_frame, high_for = 1, 1, False, 0
+        dut.uio_in.value = ((dev_clk & host_clk) << pin["clk"]) | ((dev_data & host_data) << pin["data"])
+        await RisingEdge(dut.clk)
+        await Timer(1, "ns")
+        resolved(dut, t, 0)
+        out, oe = int(dut.uio_out.value), int(dut.uio_oe.value)
+        host_clk = (out >> pin["clk"]) & 1 if (oe >> pin["clk"]) & 1 else 1
+        host_data = (out >> pin["data"]) & 1 if (oe >> pin["data"]) & 1 else 1
+        inhibited = inhibited or host_clk == 0
+        assert (oe >> pin["tx"]) & 1, "TX is not driven"
+        txl = (out >> pin["tx"]) & 1
+        if start is None:
+            if txl == 0 and prev_tx == 1:
+                start = t
+        else:
+            d = t - start
+            if txl != prev_tx:
+                assert abs(d - round(d / b) * b) <= 1.0, f"TX edge {d} cycles into the frame is off the bit grid"
+            for k_bit in range(10):
+                if d == int((k_bit + 0.5) * b):
+                    samples[k_bit] = txl
+            if d == int(9.5 * b):
+                assert samples.get(0) == 0 and samples.get(9) == 1, "bad start or stop bit on TX"
+                uart.append(sum(samples[k] << (k - 1) for k in range(1, 9)))
+                perr_after.append((out >> pin["perr"]) & 1 if (oe >> pin["perr"]) & 1 else -1)
+                samples, start = {}, None
+        prev_tx = txl
+        t += 1
+        assert t < 2_000_000, "bench timeout"
+
+    sent = [x for x, _ in vec["frames"]]
+    assert uart == sent, f"UART {[hex(x) for x in uart]} != keyboard {[hex(x) for x in sent]}"
+    assert inhibited, "the chip never inhibited CLK"
+    assert perr_after[0] == 0 and perr_after[2] == 1, f"PERR after each byte: {perr_after}"
+
+
+@cocotb.test()
+async def swd_read_dpidr(dut):
+    """SWD host: line reset, read DPIDR; the target answers WAIT once, then OK.
+    Check the retry, the four UART bytes (DPIDR, LSB first), ERR/PERR low, that
+    the host changes SWDIO only while SWCLK is low and never drives it together
+    with the target."""
+    vec = vectors("swd_vectors.json")
+    pin = vec["pins"]
+    await load_and_go(dut, vec)
+
+    b, dpidr = vec["bit_cycles"], vec["dpidr"]
+    acks = [[0, 1, 0]]  # WAIT once, then OK
+    state, high_run, req = "reset", 0, []
+    respond, t_oe, t_val, requests = [], False, 1, 0
+    host_clk, host_oe, host_val, prev_clk, prev_dio = 0, False, 1, 0, None
+    uart, start, prev_tx, samples = [], None, 1, {}
+    for t in range(60_000):
+        line = (host_val if host_oe else 1) & (t_val if t_oe else 1)
+        dut.uio_in.value = (host_clk << pin["swclk"]) | (line << pin["swdio"])
+        await RisingEdge(dut.clk)
+        await Timer(1, "ns")
+        resolved(dut, t, 0)
+        out, oe = int(dut.uio_out.value), int(dut.uio_oe.value)
+        host_clk = (out >> pin["swclk"]) & 1 if (oe >> pin["swclk"]) & 1 else 0
+        host_oe, host_val = bool((oe >> pin["swdio"]) & 1), (out >> pin["swdio"]) & 1
+        assert not (host_oe and t_oe), "host and target both drive SWDIO"
+        dio = host_val if host_oe else None
+        assert not (dio is not None and prev_dio is not None and dio != prev_dio and host_clk), \
+            "host changed SWDIO while SWCLK was high"
+        prev_dio = dio
+        if host_clk and not prev_clk:  # target: act on SWCLK rising edges
+            d = (host_val if host_oe else 1) & (t_val if t_oe else 1)
+            if state == "reset":
+                high_run = high_run + 1 if d else 0
+                state = "need_idle" if high_run >= 50 else "reset"
+            elif state == "need_idle":
+                state = "idle" if d == 0 else state
+            elif state == "idle":
+                if d:
+                    state, req = "request", [1]
+            elif state == "request":
+                req.append(d)
+                if len(req) == 8:
+                    assert req == [1, 0, 1, 0, 0, 1, 0, 1], f"bad request {req}"
+                    requests += 1
+                    ack = acks.pop(0) if acks else [1, 0, 0]
+                    data = [(dpidr >> i) & 1 for i in range(32)] + [bin(dpidr).count("1") & 1] if ack == [1, 0, 0] else []
+                    state, respond = "respond", ack + data
+            elif state == "respond":
+                if respond:
+                    t_oe, t_val = True, respond.pop(0)
+                else:
+                    t_oe, state = False, "turnaround"
+            elif state == "turnaround":
+                state = "idle"
+        prev_clk = host_clk
+        txl = (out >> pin["tx"]) & 1 if (oe >> pin["tx"]) & 1 else 1
+        if start is None:
+            if txl == 0 and prev_tx == 1:
+                start = t
+        else:
+            dd = t - start
+            if txl != prev_tx:
+                assert abs(dd - round(dd / b) * b) <= 1.0, f"TX edge {dd} cycles into the frame is off the bit grid"
+            for k in range(10):
+                if dd == int((k + 0.5) * b):
+                    samples[k] = txl
+            if dd == int(9.5 * b):
+                assert samples.get(0) == 0 and samples.get(9) == 1, "bad start or stop bit on TX"
+                uart.append(sum(samples[k] << (k - 1) for k in range(1, 9)))
+                samples, start = {}, None
+        prev_tx = txl
+
+    expected = [(dpidr >> (8 * i)) & 0xFF for i in range(4)]
+    assert requests == 2, f"target saw {requests} requests, expected 2 (WAIT, then OK)"
+    assert uart == expected, f"UART {[hex(x) for x in uart]} != DPIDR bytes {[hex(x) for x in expected]}"
+    for name in ("err", "perr"):
+        assert (oe >> pin[name]) & 1 and not (out >> pin[name]) & 1, f"{name.upper()} should be driven low"
 
 
 async def usb_packet(dut, symbols):

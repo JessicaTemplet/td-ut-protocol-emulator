@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds tdasm and checks it two ways:
-#  1. the three examples assemble to exactly the words, prescale and
+#  1. the examples assemble to exactly the words, prescale and
 #     config that the Hardcaml project's gen_vectors.ml produces (the
 #     vectors cocotb replays against the shipped Verilog), and
 #  2. every file in tests/bad is refused with the expected message.
@@ -22,7 +22,7 @@ fields() {  # print prescale, cfg, phys, protocol of a vectors JSON, one per lin
   python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))
 for k in ("prescale","cfg","phys","protocol"): print(k, v.get(k, []))' "$1"
 }
-for pair in spi_master:spi i2c_master_read:i2c usb_rx:usb usb_tx:usb_tx usb_rx_rec:usb_rec eth_rx:eth selftest:selftest; do
+for pair in spi_master:spi i2c_master_read:i2c usb_rx:usb usb_tx:usb_tx usb_rx_rec:usb_rec eth_rx:eth selftest:selftest uart_echo:uart ps2_uart:ps2 swd_dpidr:swd; do
   src=${pair%%:*}; gold=$HC/gl_test/${pair##*:}_vectors.json
   ./tdasm "examples/$src.tds" --quiet --json "$out/$src.json" --load "$out/$src.load" || { echo "FAIL $src: assembler error"; fail=1; continue; }
   if diff <(fields "$gold") <(fields "$out/$src.json") >/dev/null; then
