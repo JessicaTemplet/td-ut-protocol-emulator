@@ -12,7 +12,7 @@ open Tt_core
 
    Expected: exactly two µE0 records, a mismatch (pc 4, pin 4, actual high)
    and an episode end (pc 6); nothing for µE1; µE0 drives no pad. The host
-   reads them through the readout: ui_in[7] view, ui_in[5:3] byte, ui_in[1]
+   reads them through the readout: ui_in[7] view, ui_in[6] engine, ui_in[5:3] byte, ui_in[1]
    status, ui_in[2] pop, all on uo_out. With the trace_readout bit clear,
    ui_in[7] does nothing and uo_out stays the pin mirror. *)
 
@@ -112,9 +112,10 @@ let () =
     (Bits.to_int !(outputs.uio_out)) (Bits.to_int !(outputs.uio_oe)) (Bits.to_int !(outputs.uo_out));
   check "looped pin 4: pad never driven; µE0 (Shadow) drives no other pad" ((not !pin4_driven) && not !pin4_other);
   (* host readout *)
+  (* 2 synchronizer cycles, then up to 4 for the SRAM read (trace_store.ml) *)
   let ask ui =
     inputs.ui_in := Bits.of_int ~width:8 ui;
-    for _ = 1 to 3 do cycle () done;
+    for _ = 1 to 8 do cycle () done;
     Bits.to_int !(outputs.uo_out)
   in
   let status () = ask 0x82 in
@@ -131,8 +132,9 @@ let () =
     ignore (ask (0x80 lor (engine lsl 6)))
   in
   let st = status () in
-  Printf.printf "    status byte 0x%02x\n" st;
-  check "status: µE0 holds 2 records, µE1 none" (st land 7 = 2 && (st lsr 3) land 7 = 0);
+  let st1 = ask 0xC2 in
+  Printf.printf "    status bytes: µE0 0x%02x, µE1 0x%02x\n" st st1;
+  check "status: µE0 holds 2 records (none pending), µE1 none" (st = 2 && st1 = 0);
   let r1 = read_record 0 in
   pop 0;
   let r2 = read_record 0 in
@@ -145,7 +147,10 @@ let () =
     (f r1 63 63 = 0 && f r1 62 54 = 4 && f r1 53 46 = 1 lsl pin && (f r1 45 38 lsr pin) land 1 = 1);
   check "record 2: episode end, pc 6, later than record 1"
     (f r2 63 63 = 1 && f r2 62 54 = 6 && f r2 31 0 > f r1 31 0);
-  check "after two pops: empty" (status () land 0x3F = 0);
+  check "after two pops: empty" (status () = 0);
+  check "empty: the record bytes read 0" (read_record 0 = 0L);
+  pop 0;
+  check "a pop on an empty store is ignored (count stays 0)" (status () = 0);
   (* readout off: ui_in[7] must not take uo_out over *)
   let sim, inputs, outputs = boot ~mode:Profile_table.mode_e0_shadow in
   for _ = 1 to 200 do Cyclesim.cycle sim done;

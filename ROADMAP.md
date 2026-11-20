@@ -562,7 +562,46 @@ Reasons are in `docs/design/design_rationale.txt`, Deviation 14.
   powered `pnl` netlist, whose cells carry VDD/VSS pins the std-cell models do not declare; it now names the
   submission netlist, the one CI uses.)
 
-## 17. Practical notes
+## 17. Deeper Shadow trace (8x4)
+
+The 8x4 tiles are spent on storage, where the extra area helps (area was never the limit on logic). Each engine's
+Shadow trace goes from 4 records to 64.
+
+- `trace_store.ml` (new): one more `RM_IHPSG13_1P_512x8` per engine (`mue0_trace`, `mue1_trace`), the part the
+  instruction memories already use, so no new macro abstract, blackbox or power scheme. A record's 8 bytes sit at
+  addresses 8r..8r+7, which is the readout's byte-at-a-time shape. Shadow still pushes into the old 4 x 64 flop FIFO,
+  now a staging buffer; a drain writes each record into the SRAM one byte per write cycle and only then counts it, so
+  the readout never shows a half-written record. Writes and reads share the macro's one address port and a write
+  cycle is never followed by another, so the readout reaches the port at least every other cycle: a new byte select
+  shows within 4 cycles however busy the drain is. The cost is a drain rate of one record per 16 cycles (320 ns at
+  50 MHz); faster bursts are held by the 4 staging slots, then dropped and counted as before (storm suppression already
+  limits an episode to two records).
+- Readout change: the status byte (`ui_in[1]`) is now `{pending, count[6:0]}` for the engine `ui_in[6]` selects (0..64
+  records held, and whether more are on their way in), since two 7-bit counts no longer fit one byte. A host waits
+  8 cycles after changing `ui_in` instead of 3 (2 synchronizer cycles, then the SRAM read).
+- Placement: bottom row, FS, like the other four, at x = 1180 and 1480. Each gap between macros has to keep one
+  full-height VPWR/VGND stripe pair (stripes at 12.88 + 50n um); x = 1170/1460 would leave the new gaps with none.
+  1480 is the furthest right this stripe phase allows: the macro ends 7.4 um from the 1724.16 um die edge.
+  `PDN_MACRO_CONNECTIONS` and `PDN_OBSTRUCTIONS` cover the two new instances; `pdn_macro_bridge.tcl` already handles any
+  number of FS macros.
+- Tests: `test_shadow` reads records the way a host does (byte selects, then a pop) and adds: 80 records with nothing
+  read leave 64 held and 4 pending, 12 dropped and carried by the next record; popping lets the pending ones in; all
+  66 that follow come back in order. A burst at twice the drain rate drops and counts the excess, and every record read
+  is whole. `test_tt_um_dual_shadow` checks the new status byte and that an empty store reads 0. Cocotb
+  `shadow_deep_trace` runs on the vendor SRAM model: 68 records, 64 held plus pending, all read back in order with
+  nothing dropped and the pointers wrapped. Five mutations added (commit before the last byte, full one record early,
+  drain traffic shown, stale bytes on an empty store, pop on empty).
+- Magic DRC keep-out: the first full harden failed on one Magic error, M2.f (0.6 um spacing to metal wider than
+  10 um), at x = 879.4 beside `mue1_instr_hi`. A signal wire on the Metal2 track 0.54 um from the macro side ran
+  next to it for about 4 um. The real rule only applies past a 10 um parallel run, and the KLayout CMOS5L deck on
+  that run's real GDS reported 0 violations, but Magic checks the blackbox without the run-length condition and
+  fails the flow (and so the TT GitHub Action). `ROUTING_OBSTRUCTIONS` now keeps a 0.6 um Metal2 strip clear down
+  each side of all six macros (pins are on the top edge, so no pin access is lost).
+- Harden (`tt_tool --harden`, 50 MHz, all three corners): Magic DRC 0, route DRC 0, LVS clean, antenna 0, no
+  max slew/cap violations. Worst setup slack +2.20 ns (slow corner), worst hold slack +0.10 ns (fast corner).
+  Utilization 42.4%, 6 macros, 10.3 mW.
+
+## 18. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.

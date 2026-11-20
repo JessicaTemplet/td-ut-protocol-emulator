@@ -21,7 +21,7 @@ external device on uio.
     and uE1 raises PASS. The pad is toggled by the bench and must never be
     driven.
 
-Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow}_vectors.json (regenerate:
+Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,shadow_deep}_vectors.json (regenerate:
 scripts/run_gen_vectors.sh).
 Written to run under cocotb 1.8 and 2.x.
 """
@@ -318,26 +318,68 @@ async def shadow_self_check(dut):
         assert not (int(dut.uio_oe.value) >> line) & 1, f"looped pin's pad driven at cycle {cyc}"
     dut.uio_in.value = 0
 
+    ask = trace_asker(dut)
+    status = await ask(0x82)
+    assert status == len(vec["records"]) and await ask(0xC2) == 0, f"trace status {status:#x}"
+    await read_trace(ask, vec["records"])
+    assert await ask(0x82) == 0, "trace not empty after reading every record"
+
+
+def trace_asker(dut):
+    """Host readout through ui_in/uo_out: 2 synchronizer cycles, then up to 4
+    for the trace SRAM read (lib/trace_store.ml); 8 is safe."""
+
     async def ask(ui):
         dut.ui_in.value = ui
-        await ClockCycles(dut.clk, 3)
+        await ClockCycles(dut.clk, 8)
         await Timer(1, "ns")
         return int(dut.uo_out.value)
 
-    status = await ask(0x82)
-    assert status & 7 == len(vec["records"]) and (status >> 3) & 7 == 0, f"trace status {status:#x}"
-    for want in vec["records"]:
+    return ask
+
+
+async def read_trace(ask, records):
+    """Read and pop uE0's records one by one, checking each against `records`
+    and that timestamps rise."""
+    last_ts = -1
+    for n, want in enumerate(records):
         r = 0
         for k in range(8):
             r |= (await ask(0x80 | (k << 3))) << (8 * k)
         await ask(0x84)
         await ask(0x80)
-        assert r >> 63 == want["end"], f"record {r:#018x}: type"
-        assert (r >> 54) & 0x1FF == want["pc"], f"record {r:#018x}: pc"
+        assert r >> 63 == want["end"], f"record {n} {r:#018x}: type"
+        assert (r >> 54) & 0x1FF == want["pc"], f"record {n} {r:#018x}: pc"
+        assert (r >> 32) & 0x3F == 0, f"record {n} {r:#018x}: dropped records"
         if "mask" in want:
-            assert (r >> 46) & 0xFF == want["mask"], f"record {r:#018x}: mask"
-            assert (r >> 38) & want["mask"], f"record {r:#018x}: actual level"
-    assert (await ask(0x82)) & 0x3F == 0, "trace not empty after reading every record"
+            assert (r >> 46) & 0xFF == want["mask"], f"record {n} {r:#018x}: mask"
+            assert (r >> 38) & want["mask"], f"record {n} {r:#018x}: actual level"
+        ts = r & 0xFFFFFFFF
+        assert ts > last_ts, f"record {n} {r:#018x}: timestamp not after the previous one"
+        last_ts = ts
+
+
+@cocotb.test()
+async def shadow_deep_trace(dut):
+    """The trace SRAM on the vendor macro model: uE0 in Shadow makes 68
+    records (34 wrong claims, each then put right) with nothing read. The
+    store holds 64 and reports 4 more pending; reading them all gives the 68
+    in order, nothing dropped, after which it is empty (the record and
+    address pointers have wrapped)."""
+    vec = vectors("shadow_deep_vectors.json")
+    line = vec["pins"]["line"]
+    await load_and_go(dut, vec)
+    dut.ui_in.value = 0
+    for cyc in range(vec["cycles"]):
+        dut.uio_in.value = 0
+        await RisingEdge(dut.clk)
+        await Timer(1, "ns")
+        assert not (int(dut.uio_oe.value) >> line) & 1, f"looped pin's pad driven at cycle {cyc}"
+    ask = trace_asker(dut)
+    status = await ask(0x82)
+    assert status == 0x80 | 64, f"trace status {status:#x}: want 64 held, more pending"
+    await read_trace(ask, vec["records"])
+    assert await ask(0x82) == 0, "trace not empty after reading every record"
 
 
 @cocotb.test()

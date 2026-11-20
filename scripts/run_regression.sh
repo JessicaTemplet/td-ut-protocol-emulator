@@ -44,11 +44,11 @@ if run_step run_main 8 scripts/run_main.sh; then
     || { echo "FAILED: src/tt_um_dual.v was stale (now regenerated; commit it)"; fail=1; }
 fi
 echo "=== gen_vectors (cocotb vectors must match the committed copy) ==="
-for v in spi i2c usb usb_tx usb_rec eth selftest shadow; do cp "gl_test/${v}_vectors.json" "$LOGS/${v}_vectors.before"; done
+for v in spi i2c usb usb_tx usb_rec eth selftest shadow shadow_deep; do cp "gl_test/${v}_vectors.json" "$LOGS/${v}_vectors.before"; done
 # A failed generator leaves the committed files untouched, which would compare
 # equal, so its exit status is checked before the comparison.
 if run_step gen_vectors 0 scripts/run_gen_vectors.sh; then
-  for v in spi i2c usb usb_tx usb_rec eth selftest shadow; do
+  for v in spi i2c usb usb_tx usb_rec eth selftest shadow shadow_deep; do
     cmp -s "gl_test/${v}_vectors.json" "$LOGS/${v}_vectors.before" \
       || { echo "FAILED: gl_test/${v}_vectors.json was stale (now regenerated; commit it)"; fail=1; }
   done

@@ -493,8 +493,34 @@ let sh_program =
 
 let sh_protocol_prog = Protocol_engine.[ emit_state ~pin:sh_pin ~level:true; fifo_pop_instr ]
 
+(* The deep trace: same setup, but µE0 claims pin 4 low (wrong) then high 34
+   times, one claim every 42 cycles: 68 records, more than the 64 the SRAM
+   holds, none dropped (the last 4 wait in the staging FIFO), and the store's
+   pointers wrap. *)
+let sh_deep_episodes = 34
+
+let sh_deep_program =
+  let wait n = Engine.wait_edge ~pin:7 ~falling:true ~payload:n in
+  Engine.[ release_pin ~pin:7; wait 30 ]
+  @ List.concat
+      (List.init sh_deep_episodes (fun _ ->
+           Engine.[ emit_state ~pin:sh_pin ~level:false; wait 40; emit_state ~pin:sh_pin ~level:true; wait 40 ]))
+  @ Engine.[ wait_edge ~pin:6 ~falling:true ~payload:0 ]
+
 let () =
   match Array.to_list Sys.argv with
+  | [ _; "shadow_deep" ] ->
+    let records =
+      List.concat
+        (List.init sh_deep_episodes (fun e ->
+             [ Printf.sprintf "{\"end\": 0, \"pc\": %d, \"mask\": %d}" (2 + (4 * e)) (1 lsl sh_pin)
+             ; Printf.sprintf "{\"end\": 1, \"pc\": %d}" (4 + (4 * e))
+             ]))
+    in
+    Printf.printf
+      "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"pins\": {\"line\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"cycles\": %d,\n  \"records\": [%s]\n}\n"
+      (json_list sh_cfg_bytes) sh_pin (json_list sh_deep_program) (json_list sh_protocol_prog)
+      (200 + (sh_deep_episodes * 84)) (String.concat ", " records)
   | [ _; "shadow" ] ->
     Printf.printf
       "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"pins\": {\"line\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"records\": [{\"end\": 0, \"pc\": 4, \"mask\": %d}, {\"end\": 1, \"pc\": 6}]\n}\n"

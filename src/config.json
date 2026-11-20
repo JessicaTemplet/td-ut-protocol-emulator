@@ -44,8 +44,8 @@
   "FP_SIZING": "absolute",
   "//1": "-- Real IHP SRAM macro integration (RM_IHPSG13_1P_512x8_c3_bm_bist), same part as sg13g2 -- ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram is a symlink to sg13g2_sram in the CMOS5L PDK install (confirmed identical LEF SIZE 236.8 x 110.38um). Four instances: mue0/mue1 (uE0 phys / uE1 protocol engines) x lo/hi (low/high byte of the 16-bit instruction word). Paths repointed at the CMOS5L PDK install (~/ttsetup/pdk_cmos5l), not the old sg13g2-only one (~/ttsetup/pdk) -- see docs/design/design_rationale.txt's CRITICAL FINDING section.",
   "//1a": "lib corner temps are the macro's own vendor characterization points, not an exact match to this design's STA_CORNERS -- wildcarded by speed class (typ/fast/slow), unchanged reasoning from the sg13g2 config.",
-  "//1b": "instance placement: each macro is 236.8 x 110.38um. All four sit in ONE row along the core bottom, orientation FS (flipped). Why: in the macro's own (N) frame, every signal pin is on the bottom edge (Metal2), while the top edge carries all three PG nets (VSS!, the 4 full-height VDD!, all VDDARRAY!) and no signals. FS turns that power edge to face down into a ~10um channel above the core bottom (y=3.78..14) where src/pdn_macro_bridge.tcl draws the Metal3 straps + Metal4 stubs, and turns the signal edge to face up into the open logic area. (The old 2x2 N stack pointed mue*_lo's signal edge at the die boundary with ~6um to spare -- the likely cause of v5's bottom-band routing congestion.) y=14 keeps the channel entirely inside FP_MACRO_VERTICAL_HALO (10um) so no standard-cell rows survive underneath the macros.",
-  "//1b2": "x = 10 / 280 / 580 / 880: each ~33um gap is wide enough (after PDN_VERTICAL_HALO=10 on both sides) to keep one full-height VPWR+VGND stripe pair (x=262.88/266.98, 562.88/566.98, 862.88/866.98), so every macro has stripes a short strap run away on both sides. The old 50um-pitch phase-alignment rule no longer applies -- macro pins no longer need to line up with stripes, the bridge straps do the connecting.",
+  "//1b": "instance placement: each macro is 236.8 x 110.38um. All six (8x4 tiles: the four instruction-memory halves, then mue0_trace/mue1_trace, the Shadow trace stores, lib/trace_store.ml) sit in ONE row along the core bottom, orientation FS (flipped). Why: in the macro's own (N) frame, every signal pin is on the bottom edge (Metal2), while the top edge carries all three PG nets (VSS!, the 4 full-height VDD!, all VDDARRAY!) and no signals. FS turns that power edge to face down into a ~10um channel above the core bottom (y=3.78..14) where src/pdn_macro_bridge.tcl draws the Metal3 straps + Metal4 stubs, and turns the signal edge to face up into the open logic area. (The old 2x2 N stack pointed mue*_lo's signal edge at the die boundary with ~6um to spare -- the likely cause of v5's bottom-band routing congestion.) y=14 keeps the channel entirely inside FP_MACRO_VERTICAL_HALO (10um) so no standard-cell rows survive underneath the macros.",
+  "//1b2": "x = 10 / 280 / 580 / 880: each ~33um gap is wide enough (after PDN_VERTICAL_HALO=10 on both sides) to keep one full-height VPWR+VGND stripe pair (x=262.88/266.98, 562.88/566.98, 862.88/866.98), so every macro has stripes a short strap run away on both sides. The old 50um-pitch phase-alignment rule no longer applies -- macro pins no longer need to line up with stripes, the bridge straps do the connecting. 8x4 adds mue0_trace/mue1_trace at x = 1180 / 1480 by the same rule: the gaps 1116.8..1180 and 1416.8..1480 keep the pairs at 1162.88/1166.98 and 1462.88/1466.98 (x = 1170 / 1460, a 270um step, would leave those gaps with no stripe at all). 1480 + 236.8 = 1716.8, 7.4um from the 1724.16 die edge: the furthest right this stripe phase allows.",
   "//1c": "EXTRA_VERILOG_MODELS points at a hand-trimmed blackbox stub (dir::RM_IHPSG13_1P_512x8_c3_bm_bist_blackbox.v), NOT the vendor's own behavioral .v -- that file's specify block uses SDF timing-check syntax Yosys's Verilog-2005 frontend can't parse, and it's irrelevant for synthesis anyway (only the port list matters; LEF/GDS/LIB carry the physical/timing views). Same file as the sg13g2 config -- the macro's port list is identical, so no changes needed here.",
   "EXTRA_VERILOG_MODELS": [
     "dir::RM_IHPSG13_1P_512x8_c3_bm_bist_blackbox.v"
@@ -97,6 +97,20 @@
             14
           ],
           "orientation": "FS"
+        },
+        "mue0_trace": {
+          "location": [
+            1180,
+            14
+          ],
+          "orientation": "FS"
+        },
+        "mue1_trace": {
+          "location": [
+            1480,
+            14
+          ],
+          "orientation": "FS"
         }
       }
     }
@@ -104,8 +118,8 @@
   "//1d": "PDN_CFG points at a patched copy of librelane 3.1.0.dev3's default pdn_cfg.tcl (extracted from the librelane/librelane:3.1.0.dev3 container itself): the macro-grid block is removed (it can only ever produce PDN-0232 here -- the macro pins are on Metal4, which is also the tile's top routing layer and its only PDN layer), and it sources src/pdn_macro_bridge.tcl, which wraps pdngen and draws the macro power connections itself. See both files for the reasoning.",
   "//2": "-- PDN hookup: connects each macro instance's own power pins (VDD!/VSS!/VDDARRAY! -- see the macro's LEF) to this design's top-level PDN grid nets (VPWR/VGND, per this PDK's libs.tech/librelane/config.tcl VDD_PIN/GND_PIN). VDDARRAY! is tied to the same VPWR rail -- single-supply design, not a separate voltage domain. Unchanged from the sg13g2 config -- the macro's pin names don't depend on which PDK install it's loaded from.",
   "PDN_MACRO_CONNECTIONS": [
-    "mue[01]_instr_(lo|hi) VPWR VGND VDD! VSS!",
-    "mue[01]_instr_(lo|hi) VPWR VGND VDDARRAY! VSS!"
+    "mue[01]_(instr_(lo|hi)|trace) VPWR VGND VDD! VSS!",
+    "mue[01]_(instr_(lo|hi)|trace) VPWR VGND VDDARRAY! VSS!"
   ],
   "//3": "-- Magic DRC blackbox for the SRAM macro (MAGIC_DRC_MAGLEFS). Still required on CMOS5L: Magic DRC against the real macro GDS gives 120,951 SRAM-interior errors (CMOS5L's SRAMID exemptions don't cover Magic's whole deck). The file is generated under the CMOS5L tech by scripts/maglef/gen_maglef.tcl (Magic 'lef read' of the vendor LEF), then post-processed by scripts/maglef/trim_maglef.py, which clips the solid obsm2/obsm3 blocks back 1.5um from the signal-pin edge and lengthens the Metal2 pin stubs to min area -- without that, Magic flags every wire landing on a macro pin (M2.f/M3.f wide-metal spacing, M2.d) although the real GDS is clean. Only Magic DRC reads this file; the router uses the vendor LEF, and TT precheck for CMOS5L runs the KLayout ihp-sg13cmos5l.drc deck on the real GDS (clean), not Magic.",
   "MAGIC_DRC_MAGLEFS": [
@@ -116,7 +130,24 @@
     ["Metal4", 10, 124.4, 246.8, 710.64],
     ["Metal4", 280, 124.4, 516.8, 710.64],
     ["Metal4", 580, 124.4, 816.8, 710.64],
-    ["Metal4", 880, 124.4, 1116.8, 710.64]
+    ["Metal4", 880, 124.4, 1116.8, 710.64],
+    ["Metal4", 1180, 124.4, 1416.8, 710.64],
+    ["Metal4", 1480, 124.4, 1716.8, 710.64]
   ],
-  "PDN_CFG": "dir::pdn_cfg_custom.tcl"
+  "PDN_CFG": "dir::pdn_cfg_custom.tcl",
+  "//5": "ROUTING_OBSTRUCTIONS: a 0.6um Metal2 keep-out down each side of every SRAM macro (y = 4..134.4, past both ends). Magic checks M2.f (0.6um spacing to metal wider than 10um) against the blackbox obsm2 without the 10um parallel-run condition, so a signal wire on the Metal2 track 0.54um from a macro side failed Magic DRC (x = 879.4, beside mue1_instr_hi) although it ran beside the macro for only ~4um. The KLayout deck on the real GDS does not flag it. The keep-out moves wires off that track. Pins are on the top edge, so no pin access is lost. Applies during routing only.",
+  "ROUTING_OBSTRUCTIONS": [
+    ["Metal2", 9.4, 4, 10, 134.4],
+    ["Metal2", 246.8, 4, 247.4, 134.4],
+    ["Metal2", 279.4, 4, 280, 134.4],
+    ["Metal2", 516.8, 4, 517.4, 134.4],
+    ["Metal2", 579.4, 4, 580, 134.4],
+    ["Metal2", 816.8, 4, 817.4, 134.4],
+    ["Metal2", 879.4, 4, 880, 134.4],
+    ["Metal2", 1116.8, 4, 1117.4, 134.4],
+    ["Metal2", 1179.4, 4, 1180, 134.4],
+    ["Metal2", 1416.8, 4, 1417.4, 134.4],
+    ["Metal2", 1479.4, 4, 1480, 134.4],
+    ["Metal2", 1716.8, 4, 1717.4, 134.4]
+  ]
 }

@@ -98,8 +98,9 @@ module I = struct
     cfg_we                : 'a;
     cfg_addr              : 'a; [@bits 7]
     cfg_data              : 'a; [@bits 8]
-    trace_pop0            : 'a; (* pop µE0's / µE1's Shadow trace FIFO *)
+    trace_pop0            : 'a; (* pop µE0's / µE1's oldest Shadow trace record *)
     trace_pop1            : 'a;
+    trace_byte_sel        : 'a; [@bits 3] (* which byte of the oldest record trace*_head shows *)
   } [@@deriving sexp_of, hardcaml]
 end
 
@@ -122,10 +123,12 @@ module O = struct
     tx_profile         : 'a; [@bits 2]
     loopback           : 'a; [@bits 8]
     shadow_mode        : 'a; [@bits 8]
-    trace0_head        : 'a; [@bits 64] (* oldest record, valid while count > 0 *)
-    trace0_count       : 'a; [@bits 3]
-    trace1_head        : 'a; [@bits 64]
-    trace1_count       : 'a; [@bits 3]
+    trace0_head        : 'a; [@bits 8] (* byte trace_byte_sel of the oldest record; 0 while count = 0 *)
+    trace0_count       : 'a; [@bits 7] (* complete records in the store, 0..64 *)
+    trace0_pending     : 'a; (* records still on their way into the store *)
+    trace1_head        : 'a; [@bits 8]
+    trace1_count       : 'a; [@bits 7]
+    trace1_pending     : 'a;
   } [@@deriving sexp_of, hardcaml]
 end
 
@@ -141,7 +144,7 @@ end
    on exact cycles use this instead of a literal. *)
 let sync_latency = 2
 
-let create_generic ~engine_create ~protocol_create (inputs : Signal.t I.t) =
+let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t I.t) =
   let push_stall = wire 1 in
   let e0_sel_rx = wire 1 and e0_sel_tx = wire 1 and e0_sel_id = wire 2 in
   let e1_sel_rx = wire 1 and e1_sel_tx = wire 1 and e1_sel_id = wire 2 in
@@ -271,7 +274,8 @@ let create_generic ~engine_create ~protocol_create (inputs : Signal.t I.t) =
   (* Shadow (shadow.ml). One timestamp for both engines, zero until run and
      counting from its rise: both trace streams share that epoch by
      construction, so the host merges them by timestamp. Each engine has its
-     own comparator and its own 4 x 64 trace FIFO; a full FIFO drops, never
+     own comparator and its own 64-record trace store (trace_store.ml: one
+     512x8 SRAM behind a 4-record staging FIFO); a full store drops, never
      stalls. In Shadow an engine's pads are released (its output enables
      masked here), so its pins_out/pins_oe registers are a claim only. *)
   let mode = table.Profile_table.O.shadow_mode in
@@ -282,11 +286,11 @@ let create_generic ~engine_create ~protocol_create (inputs : Signal.t I.t) =
     reg_fb ~enable:(one 1) sync_spec ~width:32 ~f:(fun cur ->
       mux2 inputs.run (cur +:. 1) (zero 32))
   in
-  let trace ~enable ~settle ~claim ~claim_pc ~pins_out ~pins_oe ~pop =
+  let trace ~instance ~enable ~settle ~claim ~claim_pc ~pins_out ~pins_oe ~pop =
     let push = wire 1 and record = wire Shadow.record_bits in
-    let head, _, full, count =
-      Shadow_fifo.create_sized ~depth:4 ~ptr_width:2 ~clk:inputs.clk ~rst_n:inputs.rst_n ~push
-        ~push_data:record ~pop
+    let head, count, pending, full =
+      Trace_store.create ~ram:trace_ram ~instance ~clk:inputs.clk ~rst_n:inputs.rst_n ~push ~record ~pop
+        ~byte_sel:inputs.trace_byte_sel
     in
     let s =
       Shadow.create
@@ -305,17 +309,17 @@ let create_generic ~engine_create ~protocol_create (inputs : Signal.t I.t) =
     in
     push <== s.Shadow.O.push;
     record <== s.Shadow.O.record;
-    (head, count)
+    (head, count, pending)
   in
-  let trace0_head, trace0_count =
-    trace
+  let trace0_head, trace0_count, trace0_pending =
+    trace ~instance:"mue0_trace"
       ~enable:(e0_shadow |: mbit Profile_table.mode_e0_check)
       ~settle:table.Profile_table.O.e0_settle ~claim:engine_out.Engine.O.emit_claim
       ~claim_pc:engine_out.Engine.O.claim_pc ~pins_out:engine_out.Engine.O.pins_out
       ~pins_oe:engine_out.Engine.O.pins_oe ~pop:inputs.trace_pop0
   in
-  let trace1_head, trace1_count =
-    trace
+  let trace1_head, trace1_count, trace1_pending =
+    trace ~instance:"mue1_trace"
       ~enable:(e1_shadow |: mbit Profile_table.mode_e1_check)
       ~settle:table.Profile_table.O.e1_settle ~claim:protocol_out.Protocol_engine.O.emit_claim
       ~claim_pc:protocol_out.Protocol_engine.O.claim_pc
@@ -342,12 +346,16 @@ let create_generic ~engine_create ~protocol_create (inputs : Signal.t I.t) =
   ; shadow_mode = mode
   ; trace0_head
   ; trace0_count
+  ; trace0_pending
   ; trace1_head
   ; trace1_count
+  ; trace1_pending
   }
 
 let create (inputs : Signal.t I.t) =
-  create_generic ~engine_create:Engine.create ~protocol_create:Protocol_engine.create inputs
+  create_generic ~engine_create:Engine.create ~protocol_create:Protocol_engine.create
+    ~trace_ram:Trace_store.behavioral_ram inputs
 
 let create_asic (inputs : Signal.t I.t) =
-  create_generic ~engine_create:Engine.create_asic ~protocol_create:Protocol_engine.create_asic inputs
+  create_generic ~engine_create:Engine.create_asic ~protocol_create:Protocol_engine.create_asic
+    ~trace_ram:Sram.byte_lane inputs

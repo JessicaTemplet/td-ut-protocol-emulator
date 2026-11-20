@@ -16,8 +16,14 @@ open Tt_core
      cycle the EMIT ran + 1 + settle), then one episode-end record.
    - Storm: a claim that stays wrong across many compares gives one record,
      not one per compare.
-   - Overflow: more records than the FIFO holds, nothing read: four kept, the
-     rest dropped and counted, and the next record pushed carries the count.
+   - Overflow: more records than the store holds, nothing read: 64 kept in
+     the SRAM and 4 more pending in the staging FIFO, the rest dropped and
+     counted, and the next record pushed carries the count.
+   - Burst: records arriving faster than the store drains (one per 16
+     cycles): the staging FIFO absorbs four, the rest are dropped and counted,
+     and every record read is whole and in order.
+   Records are read the way a host reads them: one byte at a time through
+   trace_byte_sel (trace_store.ml keeps them in a 512x8 SRAM), then a pop.
    - µE1: the same, for µE1's EMIT_STATE pins.
    - Check mode (one core, still driving): contention is caught, and the
      settle boundary is exact (a level the core drives is seen by its own
@@ -94,35 +100,81 @@ let wire_of cores =
 
 type record = { end_ : bool; pc : int; body : int; dropped : int; ts : int }
 
-let decode (r : Bits.t) =
-  let f hi lo = Bits.to_int (Bits.select r hi lo) in
+let decode (r : Int64.t) =
+  let f hi lo = Int64.to_int (Int64.logand (Int64.shift_right_logical r lo) (Int64.pred (Int64.shift_left 1L (hi - lo + 1)))) in
   { end_ = f 63 63 = 1; pc = f 62 54; body = f 53 38; dropped = f 37 32; ts = f 31 0 }
 
 (* Run cores in lockstep on a shared wire for n cycles after run rises.
    Records are popped as they appear (unless ~drain:false), so a test sees
    them all in order. Returns per-core records and per-cycle pcs. *)
+(* A host-style reader per core: pick an engine with a complete record, set
+   each byte select and wait [byte_wait] cycles for it (trace_store.ml: at
+   most 4), then pop, and let the count settle before looking again. *)
+let byte_wait = 4
+
+type reader = {
+  mutable engine : int; (* -1: idle *)
+  mutable k : int;
+  mutable wait : int;
+  mutable acc : Int64.t;
+}
+
+let new_reader () = { engine = -1; k = 0; wait = 0; acc = 0L }
+
+let step_reader rd c (r0, r1) =
+  c.i.trace_pop0 := Bits.gnd;
+  c.i.trace_pop1 := Bits.gnd;
+  if rd.wait > 0 then rd.wait <- rd.wait - 1
+  else if rd.engine < 0 then begin
+    let e = if get c.o.trace0_count > 0 then 0 else if get c.o.trace1_count > 0 then 1 else -1 in
+    if e >= 0 then begin
+      rd.engine <- e; rd.k <- 0; rd.acc <- 0L;
+      c.i.trace_byte_sel := b ~width:3 0;
+      rd.wait <- byte_wait
+    end
+  end
+  else begin
+    let head = if rd.engine = 0 then c.o.trace0_head else c.o.trace1_head in
+    rd.acc <- Int64.logor rd.acc (Int64.shift_left (Int64.of_int (get head)) (8 * rd.k));
+    rd.k <- rd.k + 1;
+    if rd.k < 8 then begin
+      c.i.trace_byte_sel := b ~width:3 rd.k;
+      rd.wait <- byte_wait
+    end
+    else begin
+      let acc = if rd.engine = 0 then r0 else r1 in
+      acc := decode rd.acc :: !acc;
+      (if rd.engine = 0 then c.i.trace_pop0 else c.i.trace_pop1) := Bits.vdd;
+      rd.engine <- -1;
+      rd.wait <- 2
+    end
+  end
+
+let stores_empty c =
+  get c.o.trace0_count = 0 && get c.o.trace1_count = 0
+  && get c.o.trace0_pending = 0 && get c.o.trace1_pending = 0
+
+(* Records are read as they appear (unless ~drain:false); after the n cycles
+   the cores keep running until every store is empty, so a test sees all of
+   them in order. *)
 let run ?(drain = true) ?(on_cycle = fun _ -> ()) ?(force = fun _ w -> w) cores n =
   let recs = List.map (fun _ -> (ref [], ref [])) cores in
   let pcs = List.map (fun _ -> ref []) cores in
+  let readers = List.map (fun _ -> new_reader ()) cores in
   List.iter (fun c -> c.i.run := Bits.vdd; c.i.protocol_run := Bits.vdd) cores;
-  for t = 0 to n - 1 do
-    on_cycle t;
-    let w = force t (wire_of cores) in
+  let t = ref 0 in
+  let busy () = List.exists2 (fun c rd -> rd.engine >= 0 || not (stores_empty c)) cores readers in
+  while !t < n || (drain && busy () && !t < n + 20_000) do
+    on_cycle !t;
+    let w = force !t (wire_of cores) in
     List.iter2
-      (fun c ((r0, r1), pcl) ->
+      (fun (c, rd) (r, pcl) ->
         c.i.pins_in := b ~width:8 w;
-        pcl := get c.o.phys_pc :: !pcl;
-        let take cnt head pop acc =
-          pop := Bits.gnd;
-          if drain && get cnt > 0 then begin
-            acc := decode !head :: !acc;
-            pop := Bits.vdd
-          end
-        in
-        take c.o.trace0_count c.o.trace0_head c.i.trace_pop0 r0;
-        take c.o.trace1_count c.o.trace1_head c.i.trace_pop1 r1)
-      cores (List.combine recs pcs);
-    List.iter (fun c -> Cyclesim.cycle c.sim) cores
+        if !t < n then pcl := get c.o.phys_pc :: !pcl;
+        if drain then step_reader rd c r)
+      (List.combine cores readers) (List.combine recs pcs);
+    List.iter (fun c -> Cyclesim.cycle c.sim) cores;
+    incr t
   done;
   ( List.map (fun (r0, r1) -> (List.rev !r0, List.rev !r1)) recs,
     List.map (fun p -> Array.of_list (List.rev !p)) pcs )
@@ -212,11 +264,12 @@ let () =
    | [ m ] -> check "storm: it is the opening mismatch, first burst (pc 3), pin 3" ((not m.end_) && m.pc = 3 && m.body lsr 8 = 8)
    | _ -> ());
 
-  (* -- overflow: alternate wrong and right claims on pin 0, 6 episodes =
-        12 records, nothing read until the end -- *)
-  let alt flipped =
+  (* -- overflow: alternate wrong and right claims on pin 0, 40 episodes =
+        80 records, one every 32 cycles (slower than the drain, so only
+        capacity drops them), nothing read until the end -- *)
+  let alt ?(gap = 30) ~claims flipped =
     List.concat
-      (List.init 12 (fun k ->
+      (List.init claims (fun k ->
          let l = k land 1 = 1 in
          [ Engine.emit_state ~pin:0 ~level:(if flipped && k land 1 = 0 then not l else l);
            Engine.wait_edge ~pin:0 ~falling:false ~payload:gap ]))
@@ -225,26 +278,73 @@ let () =
         Engine.emit_state ~pin:0 ~level:true; Engine.wait_edge ~pin:0 ~falling:false ~payload:gap;
         Engine.wait_edge ~pin:6 ~falling:true ~payload:0 ]
   in
-  let a = make ~mode:0 ~phys:(alt false) ~proto:proto_halt () in
-  let bsh = make ~mode:Profile_table.mode_e0_shadow ~phys:(alt true) ~proto:proto_halt () in
-  let _ = run ~drain:false [ a; bsh ] n_cycles in
-  check "overflow: the FIFO holds 4" (get bsh.o.trace0_count = 4);
-  let first = decode !(bsh.o.trace0_head) in
+  let a = make ~mode:0 ~phys:(alt ~claims:80 false) ~proto:proto_halt () in
+  let bsh = make ~mode:Profile_table.mode_e0_shadow ~phys:(alt ~claims:80 true) ~proto:proto_halt () in
+  let _ = run ~drain:false [ a; bsh ] 3000 in
+  Printf.printf "    store: %d records, pending %d\n" (get bsh.o.trace0_count) (get bsh.o.trace0_pending);
+  check "overflow: the SRAM holds 64, and 4 more are pending in the staging FIFO"
+    (get bsh.o.trace0_count = 64 && get bsh.o.trace0_pending = 1);
+  (* read the oldest by hand: 8 byte selects, nothing popped *)
+  let peek c =
+    let acc = ref 0L in
+    for k = 0 to 7 do
+      c.i.trace_byte_sel := b ~width:3 k;
+      for _ = 1 to byte_wait do Cyclesim.cycle c.sim done;
+      acc := Int64.logor !acc (Int64.shift_left (Int64.of_int (get c.o.trace0_head)) (8 * k))
+    done;
+    decode !acc
+  in
+  let first = peek bsh in
   check "overflow: the oldest is the first mismatch, nothing dropped before it" ((not first.end_) && first.dropped = 0);
-  (* read one, then one more episode: its record carries the drop count *)
-  bsh.i.trace_pop0 := Bits.vdd;
-  Cyclesim.cycle bsh.sim;
-  bsh.i.trace_pop0 := Bits.gnd;
-  check "overflow: 3 left after one read" (get bsh.o.trace0_count = 3);
+  (* pop four: the staging FIFO drains into the freed slots *)
+  for _ = 1 to 4 do
+    bsh.i.trace_pop0 := Bits.vdd;
+    Cyclesim.cycle bsh.sim;
+    bsh.i.trace_pop0 := Bits.gnd;
+    for _ = 1 to 20 do Cyclesim.cycle bsh.sim done
+  done;
+  for _ = 1 to 100 do Cyclesim.cycle bsh.sim done;
+  check "overflow: after 4 pops the 4 pending records moved in (64 held, none pending)"
+    (get bsh.o.trace0_count = 64 && get bsh.o.trace0_pending = 0);
   (* release both cores past their halt (pin 7 low): one more episode *)
   let recs, _ = run ~force:(fun t w -> if t >= 2 then w land lnot 0x80 else w) [ a; bsh ] 200 in
   let r = fst (List.nth recs 1) in
-  check "overflow: then 3 old records and the new episode's two" (List.length r = 5);
-  (match List.nth_opt r 3 with
+  Printf.printf "    then read: %d records\n" (List.length r);
+  check "overflow: then 64 old records and the new episode's two" (List.length r = 66);
+  check "overflow: all in order (timestamps rise)"
+    (let rec up = function x :: (y :: _ as tl) -> x.ts < y.ts && up tl | _ -> true in up r);
+  (match List.nth_opt r 64 with
    | Some m ->
      Printf.printf "    dropped carried by the next record: %d\n" m.dropped;
-     check "overflow: the first record after the drops carries their count (8)" ((not m.end_) && m.dropped = 8)
+     check "overflow: the first record after the drops carries their count (80 - 68 = 12)" ((not m.end_) && m.dropped = 12)
    | None -> ());
+  (* 66 records went through, so the pointers have wrapped and the slot the
+     read pointer names holds an old record: an empty store must still read 0 *)
+  let e = peek bsh in
+  check "overflow: emptied after the wrap, the store reads 0 (not the old record in that slot)"
+    (get bsh.o.trace0_count = 0 && e.ts = 0 && e.pc = 0 && e.body = 0 && not e.end_);
+  (* a pop on an empty store is ignored *)
+  bsh.i.trace_pop0 := Bits.vdd;
+  Cyclesim.cycle bsh.sim;
+  bsh.i.trace_pop0 := Bits.gnd;
+  for _ = 1 to 4 do Cyclesim.cycle bsh.sim done;
+  check "overflow: a pop on an empty store leaves it empty" (get bsh.o.trace0_count = 0);
+
+  (* -- burst: a record every 8 cycles, twice the drain rate, 20 of them -- *)
+  let a = make ~mode:0 ~phys:(alt ~gap:6 ~claims:20 false) ~proto:proto_halt () in
+  let bsh = make ~mode:Profile_table.mode_e0_shadow ~phys:(alt ~gap:6 ~claims:20 true) ~proto:proto_halt () in
+  let recs, _ = run [ a; bsh ] 400 in
+  let r = fst (List.nth recs 1) in
+  let dropped = List.fold_left (fun n x -> n + x.dropped) 0 r in
+  Printf.printf "    burst: %d records read, %d dropped (carried in the records)\n" (List.length r) dropped;
+  check "burst: some dropped, and read + counted drops account for all 20 (a drop after the last record has no record to carry it)"
+    (dropped > 0 && List.length r + dropped >= 19 && List.length r + dropped <= 20);
+  check "burst: every record read is whole and in order (timestamps rise, first is a mismatch)"
+    (let rec ok = function
+       | x :: (y :: _ as tl) -> x.ts < y.ts && x.pc < 64 && ok tl
+       | _ -> true
+     in
+     ok r && r <> [] && not (List.hd r).end_);
 
   (* -- µE1: same mechanism on µE1's EMIT_STATE pins (pins 4, 5) -- *)
   let p_prog flip =

@@ -75,6 +75,11 @@ MUTATIONS=(
   "shadow: the two engines' streams swapped on pop#lib/tt_core.ml#; trace_pop0 = pop_edge &: (~:t_engine)#; trace_pop0 = pop_edge &: t_engine"
   "trace readout: active without the mode bit#lib/tt_core.ml#let view = trace_on &: select ui 7 7 in#let view = select ui 7 7 in"
   "trace readout: pops on the level, not the edge#lib/tt_core.ml#let pop_edge = pop_level &: (~:(reg sync_spec pop_level)) in#let pop_edge = pop_level in"
+  "trace store: commits a record before its last byte is written#lib/trace_store.ml#let commit = write &: (beat ==:. 7) in#let commit = write &: (beat ==:. 6) in"
+  "trace store: full one record early (holds 63)#lib/trace_store.ml#let store_full = count ==:. records in#let store_full = count ==:. (records - 1) in"
+  "trace store: readout shows drain traffic (write-through byte)#lib/trace_store.ml#mux2 read_last dout cur#dout"
+  "trace store: an empty store shows stale SRAM bytes#lib/trace_store.ml#let head_byte = held &: repeat (count <>:. 0) 8 in#let head_byte = held in"
+  "trace store: a pop on an empty store is not ignored#lib/trace_store.ml#let do_pop = pop &: (count <>:. 0) in#let do_pop = pop in"
 )
 
 caught=0

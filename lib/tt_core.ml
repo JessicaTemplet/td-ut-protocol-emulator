@@ -276,9 +276,12 @@ let tt_um_dual_generic ~dual_create (inputs : Signal.t I.t) =
      bit set, ui_in[7] high turns uo_out into a view of the trace FIFOs:
        ui_in[6]   engine (0 = µE0, 1 = µE1)
        ui_in[5:3] byte k of that engine's oldest record (byte 0 = bits 7:0)
-       ui_in[1]   status instead: {0, 0, µE1 count[2:0], µE0 count[2:0]}
+       ui_in[1]   status instead: {pending, count[6:0]} of that engine (count
+                  = complete records held, 0..64; pending = more on the way in)
        ui_in[2]   rising edge pops the selected engine's oldest record
      All six go through a 2-FF synchronizer first, like the loader's strobe.
+     The records sit in SRAM (trace_store.ml), so a new byte select or a pop
+     shows on uo_out within 2 + 4 cycles; a host waits 8.
      With trace_readout clear (the default) nothing changes: uo_out is the
      pin mirror, as every existing program expects. *)
   let sync_spec = Reg_spec.create ~clock:inputs.clk ~clear:((~:) inputs.rst_n) () in
@@ -307,22 +310,17 @@ let tt_um_dual_generic ~dual_create (inputs : Signal.t I.t) =
       ; cfg_data = loader_out.Dual_loader.O.cfg_data
       ; trace_pop0 = pop_edge &: (~:t_engine)
       ; trace_pop1 = pop_edge &: t_engine
+      ; trace_byte_sel = select ui 5 3
       }
   in
   trace_on
   <== ((dual_out.Dual.O.shadow_mode &: of_int ~width:8 Profile_table.mode_trace_readout) <>:. 0);
-  let head = mux2 t_engine dual_out.Dual.O.trace1_head dual_out.Dual.O.trace0_head in
-  (* an empty FIFO's head slot was never written (the slots have no reset),
-     so the view reads 0 then rather than whatever the slot powered up as *)
-  let empty =
-    mux2 t_engine dual_out.Dual.O.trace1_count dual_out.Dual.O.trace0_count ==:. 0
-  in
-  let head_byte =
-    mux (select ui 5 3) (List.init 8 (fun k -> select head ((8 * k) + 7) (8 * k)))
-    &: repeat (~:empty) 8
-  in
+  (* each store already reads 0 while empty (trace_store.ml) *)
+  let head_byte = mux2 t_engine dual_out.Dual.O.trace1_head dual_out.Dual.O.trace0_head in
   let status =
-    concat_msb [ zero 2; dual_out.Dual.O.trace1_count; dual_out.Dual.O.trace0_count ]
+    mux2 t_engine
+      (concat_msb [ dual_out.Dual.O.trace1_pending; dual_out.Dual.O.trace1_count ])
+      (concat_msb [ dual_out.Dual.O.trace0_pending; dual_out.Dual.O.trace0_count ])
   in
   let trace_byte = mux2 (select ui 1 1) status head_byte in
   let combine_bit i =
