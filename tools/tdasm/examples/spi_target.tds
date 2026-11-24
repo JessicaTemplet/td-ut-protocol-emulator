@@ -1,0 +1,163 @@
+; SPI target (mode 0) through tt_um_dual's real pins.
+;
+; Every earlier SPI program makes the chip the master. Here an external
+; master clocks it, and the chip answers like a small SPI device:
+; - command 0x9F reads a 3-byte ID (0x7D 0x10 0x2A), the shape of the
+;   common "read ID" command;
+; - any other command is echoed one byte later (each MISO byte is the
+;   MOSI byte before it), so the host can check the whole data path;
+; - a transaction can end anywhere (CS high between bytes or mid-byte)
+;   and the next one starts clean.
+;
+; Nothing in the chip knows SPI target mode:
+; - µE0 follows the master's clock by polling pin levels, CS checked on
+;   every bit, so a CS rise is never missed while it waits for SCK. A
+;   byte goes to µE1 twice, after its 7th and its 8th rising edge; MISO
+;   comes from the transmit pipe (profile 0 = MSB first), one bit per
+;   falling edge;
+; - µE1 decodes the command from its first 7 bits while the 8th is still
+;   being clocked, so once the byte is complete only one test is left
+;   before the reply: that latency, not µE0's polling, sets the fastest
+;   SCK. It decides each reply byte when the byte before it arrives, and
+;   pushes exactly one byte per byte received, plus 0xFF for a
+;   command's own MISO. µE0 tells it a transaction ended with a status
+;   word (bit 15 set). Its reply for the next byte must be in the
+;   transmit pipe before the master's next rising edge;
+; - MISO is released (tri-stated) whenever CS is high, so another
+;   device can share the bus. Pin 7 is looped back inside the chip
+;   (`.loopback 0x80`): a transaction that ends between the 8th rising
+;   and falling edge leaves one reply queued, and µE0 drains it into
+;   that pin, whose pad is never driven.
+;
+; The bench is an independent SPI master (mode 0, MSB first) that sets
+; MOSI while SCK is low and samples MISO at each rising edge.
+;
+; pins: uio 0 CS (active low), uio 1 SCK, uio 2 MOSI, uio 3 MISO.
+;
+; Same program as test_tt_um_dual_spi_target.ml / gen_vectors.ml's SpiTarget module
+; (test.sh checks that this file assembles to exactly its words).
+
+.prescale 0
+.cfg 0x20
+.loopback 0x80
+; profile 0: MSB first; pin 7 looped back (the drain)
+
+.phys
+        release 3
+boot:
+        br_low 0 boot
+idle:
+        br_high 0 idle
+        emit_tx 3
+r0:
+        br_high 0 end
+        br_low 1 r0
+        shift 2
+f0:
+        br_high 0 end
+        br_high 1 f0
+        emit_tx 3
+r1:
+        br_high 0 end
+        br_low 1 r1
+        shift 2
+f1:
+        br_high 0 end
+        br_high 1 f1
+        emit_tx 3
+r2:
+        br_high 0 end
+        br_low 1 r2
+        shift 2
+f2:
+        br_high 0 end
+        br_high 1 f2
+        emit_tx 3
+r3:
+        br_high 0 end
+        br_low 1 r3
+        shift 2
+f3:
+        br_high 0 end
+        br_high 1 f3
+        emit_tx 3
+r4:
+        br_high 0 end
+        br_low 1 r4
+        shift 2
+f4:
+        br_high 0 end
+        br_high 1 f4
+        emit_tx 3
+r5:
+        br_high 0 end
+        br_low 1 r5
+        shift 2
+f5:
+        br_high 0 end
+        br_high 1 f5
+        emit_tx 3
+r6:
+        br_high 0 end
+        br_low 1 r6
+        shift_push 2
+f6:
+        br_high 0 end
+        br_high 1 f6
+        emit_tx 3
+r7:
+        br_high 0 end
+        br_low 1 r7
+        shift_push 2
+f7:
+        br_high 0 end_drain
+        br_high 1 f7
+        emit_tx 3
+        br_noflag 7 r0
+end_drain:
+        emit_tx 7
+end:
+        release 3
+        pipe_ctrl tx_reset
+        pipe_status
+        br_noflag 7 idle
+
+.protocol
+start:
+        tx_push 0xFF
+        pop
+        br_bit1 15 start
+        br_bit0 6 e_full
+        br_bit1 5 e_full
+        br_bit1 4 e_full
+        br_bit0 3 e_full
+        br_bit0 2 e_full
+        br_bit0 1 e_full
+        br_bit0 0 e_full
+        pop
+        br_bit1 15 start
+        br_bit0 0 echo
+        tx_push 0x7D
+        pop
+        br_bit1 15 start
+        pop
+        br_bit1 15 start
+        tx_push 0x10
+        pop
+        br_bit1 15 start
+        pop
+        br_bit1 15 start
+        tx_push 0x2A
+        br_bit0 15 loop
+e_full:
+        pop
+        br_bit1 15 start
+        br_bit0 15 echo
+loop:
+        pop
+        br_bit1 15 start
+        pop
+        br_bit1 15 start
+echo:
+        tx_echo
+        br_bit0 15 loop

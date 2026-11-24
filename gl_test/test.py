@@ -21,7 +21,8 @@ external device on uio.
     and uE1 raises PASS. The pad is toggled by the bench and must never be
     driven.
 
-Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,uart,ps2,swd}_vectors.json (regenerate:
+Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,uart,ps2,swd,spi_target,i2c_target,can}_vectors.json
+(regenerate:
 scripts/run_gen_vectors.sh).
 Written to run under cocotb 1.8 and 2.x.
 """
@@ -612,3 +613,274 @@ async def i2c_master_read_through_real_pins(dut):
     expected_flag = (vec["slave_data_byte"] >> 7) & 1
     assert (oe >> flag_pin) & 1 == 1, "DATA_FLAG pin is not driven"
     assert (out >> flag_pin) & 1 == expected_flag, "DATA_FLAG level wrong"
+
+
+class Bus:
+    """Per-cycle driver for the target-role tests: drive() gives uio_in,
+    and after each clock edge the chip's outputs are in out/oe."""
+
+    def __init__(self, dut):
+        self.dut, self.out, self.oe, self.t = dut, 0, 0, 0
+
+    async def tick(self, drive, n=1, each=None):
+        for _ in range(n):
+            self.dut.uio_in.value = drive()
+            await RisingEdge(self.dut.clk)
+            await Timer(1, "ns")
+            resolved(self.dut, self.t, 0)
+            self.out, self.oe = int(self.dut.uio_out.value), int(self.dut.uio_oe.value)
+            self.t += 1
+            if each:
+                each()
+
+    def pin(self, p):
+        """the chip's level on pin p as an open-drain bus sees it (1 = released)"""
+        return 0 if (self.oe >> p) & 1 and not (self.out >> p) & 1 else 1
+
+
+@cocotb.test()
+async def spi_target_id_read_and_echo(dut):
+    """The chip as an SPI target (mode 0, 1 MHz): a 0x9F ID read returns the
+    3-byte ID, any other command is echoed one byte later, and MISO is
+    released while CS is high."""
+    vec = vectors("spi_target_vectors.json")
+    pin, half = vec["pins"], vec["half"]
+    await load_and_go(dut, vec)
+    bus = Bus(dut)
+    st = {"cs": 1, "sck": 0, "mosi": 0, "cs_high": 0}
+
+    def drive():
+        return (st["cs"] << pin["cs"]) | (st["sck"] << pin["sck"]) | (st["mosi"] << pin["mosi"])
+
+    def watch():
+        st["cs_high"] = st["cs_high"] + 1 if st["cs"] else 0
+        assert not (st["cs_high"] > 8 and (bus.oe >> pin["miso"]) & 1), "MISO driven while CS is high"
+
+    async def transaction(data):
+        st["cs"] = 0
+        await bus.tick(drive, half, watch)
+        reply = []
+        for byte in data:
+            v = 0
+            for k in range(7, -1, -1):
+                st["mosi"] = (byte >> k) & 1
+                await bus.tick(drive, half, watch)
+                st["sck"] = 1
+                assert (bus.oe >> pin["miso"]) & 1, "MISO not driven at a rising edge"
+                v = (v << 1) | ((bus.out >> pin["miso"]) & 1)
+                await bus.tick(drive, half, watch)
+                st["sck"] = 0
+            reply.append(v)
+        await bus.tick(drive, half, watch)
+        st["cs"] = 1
+        await bus.tick(drive, 40, watch)
+        return reply
+
+    await bus.tick(drive, 200, watch)
+    got = await transaction([0x9F, 0, 0, 0])
+    assert got == [0xFF] + vec["id_bytes"], f"ID read {[hex(x) for x in got]}"
+    got = await transaction([0x12, 0x34, 0x56])
+    assert got == [0xFF, 0x12, 0x34], f"echo {[hex(x) for x in got]}"
+    got = await transaction([0x9F, 0, 0, 0])
+    assert got == [0xFF] + vec["id_bytes"], f"second ID read {[hex(x) for x in got]}"
+
+
+@cocotb.test()
+async def i2c_target_io_expander(dut):
+    """The chip as an I2C target at 0x20 (400 kHz): a write sets uio 7..2
+    (0 = driven low, 1 = released), a read returns their levels, another
+    address is not acknowledged and SDA is never driven during it."""
+    vec = vectors("i2c_target_vectors.json")
+    pin, addr = vec["pins"], vec["address"]
+    scl, sda = pin["scl"], pin["sda"]
+    await load_and_go(dut, vec)
+    bus = Bus(dut)
+    st = {"scl": 1, "sda": 1, "ext": 0xFF, "sda_driven": False}
+    t_low, t_high, t_hold = 65, 30, 5
+
+    def line(p):
+        m = st["scl"] if p == scl else st["sda"] if p == sda else 1
+        return m & bus.pin(p) & ((st["ext"] >> p) & 1)
+
+    def drive():
+        return sum(line(p) << p for p in range(8))
+
+    def watch():
+        if not bus.pin(sda):
+            st["sda_driven"] = True
+
+    async def wait(n):
+        await bus.tick(drive, n, watch)
+
+    async def scl_up():
+        st["scl"] = 1
+        while line(scl) == 0:
+            await wait(1)
+
+    async def bit(v):
+        await wait(t_hold)
+        st["sda"] = v
+        await wait(t_low - t_hold)
+        await scl_up()
+        await wait(t_high // 2)
+        s = line(sda)
+        await wait(t_high - t_high // 2)
+        st["scl"] = 0
+        return s
+
+    async def start():
+        st["sda"] = 0
+        await wait(30)
+        st["scl"] = 0
+        await wait(t_hold)
+
+    async def stop():
+        await wait(t_hold)
+        st["sda"] = 0
+        await wait(t_low - t_hold)
+        await scl_up()
+        await wait(30)
+        st["sda"] = 1
+        await wait(65)
+
+    async def write_byte(v):
+        for k in range(7, -1, -1):
+            await bit((v >> k) & 1)
+        return await bit(1) == 0
+
+    async def read_byte(ack):
+        v = 0
+        for _ in range(8):
+            v = (v << 1) | await bit(1)
+        await bit(0 if ack else 1)
+        return v
+
+    def pins():
+        return sum(line(p) << p for p in range(2, 8))
+
+    await wait(100)
+    assert pins() == 0xFC, "I/O pins not released at power-up"
+    await start()
+    assert await write_byte(addr << 1), "address (write) not ACKed"
+    assert await write_byte(0xAC), "data byte not ACKed"
+    await stop()
+    assert pins() == 0xAC, f"pins {pins():#x} after writing 0xAC"
+    st["ext"] = 0xFF & ~(1 << 7)  # the outside world pulls pin 7 low
+    await start()
+    assert await write_byte((addr << 1) | 1), "address (read) not ACKed"
+    got = await read_byte(False)
+    await stop()
+    st["ext"] = 0xFF
+    assert got == 0x2C, f"read {got:#x}, expected 0x2c"
+    st["sda_driven"] = False
+    await start()
+    acked = await write_byte(0x50 << 1)
+    await stop()
+    assert not acked, "another device's address was ACKed"
+    assert not st["sda_driven"], "SDA driven during another device's transaction"
+    # a master that ACKs the last byte it reads and then sends STOP (the spec
+    # says NACK): with pin 7 released the chip's next bit is a 1, so it sees
+    # the STOP, and the next transactions are right
+    await start()
+    assert await write_byte(addr << 1), "address (write) not ACKed"
+    assert await write_byte(0xFC), "data byte not ACKed"
+    await stop()
+    await start()
+    assert await write_byte((addr << 1) | 1), "address (read) not ACKed"
+    got = await read_byte(True)
+    await stop()
+    assert got == 0xFC, f"read {got:#x}, expected 0xfc"
+    st["sda_driven"] = False
+    await start()
+    acked = await write_byte(0x50 << 1)
+    await stop()
+    assert not acked and not st["sda_driven"], "bus not free after ACK then STOP"
+    await start()
+    assert await write_byte(addr << 1), "address not ACKed after ACK then STOP"
+    assert await write_byte(0xAC), "data byte not ACKed after ACK then STOP"
+    await stop()
+    assert pins() == 0xAC, f"pins {pins():#x} after ACK then STOP and writing 0xAC"
+
+
+def can_crc15(bits):
+    crc = 0
+    for b in bits:
+        fb = ((crc >> 14) & 1) ^ b
+        crc = (crc << 1) & 0x7FFF
+        if fb:
+            crc ^= 0x4599
+    return crc
+
+
+def can_line(ident, data, flip=None, ext=False):
+    """A data frame's line bits, SOF through the CRC, stuffed: standard, or
+    with ext an extended (29-bit ID) one."""
+    def bits(v, n):
+        return [(v >> (n - 1 - k)) & 1 for k in range(n)]
+    if ext:  # SOF, ID-A, SRR, IDE, ID-B, RTR, r1, r0, DLC
+        body = [0] + bits(ident >> 18, 11) + [1, 1] + bits(ident & 0x3FFFF, 18) + [0, 0, 0] + bits(len(data), 4)
+    else:
+        body = [0] + bits(ident, 11) + [0, 0, 0] + bits(len(data), 4)
+    for d in data:
+        body += bits(d, 8)
+    allb = body + bits(can_crc15(body), 15)
+    if flip is not None:
+        allb[flip] ^= 1
+    out, run, last = [], 0, None
+    for b in allb:
+        out.append(b)
+        run = run + 1 if b == last else 1
+        last = b
+        if run == 5:
+            out.append(1 - b)
+            last, run = 1 - b, 1
+    return out
+
+
+@cocotb.test()
+async def can_node_ack_and_outputs(dut):
+    """The chip as a CAN node (500 kbit/s): good frames are ACKed, a corrupted
+    one is not (standard and extended 29-bit frames), and only good standard
+    frames to ID 0x123 drive uio 7..4."""
+    vec = vectors("can_vectors.json")
+    pin, T, node = vec["pins"], vec["bit_cycles"], vec["node_id"]
+    await load_and_go(dut, vec)
+    bus = Bus(dut)
+    st = {"tx": 1}
+
+    def level():
+        return st["tx"] & bus.pin(pin["tx"])
+
+    def drive():
+        return level() << pin["rx"]
+
+    async def send(b):
+        st["tx"] = b
+        await bus.tick(drive, int(0.75 * T))
+        seen = level()
+        await bus.tick(drive, T - int(0.75 * T))
+        return seen
+
+    def outs():
+        assert (bus.oe >> 4) & 0xF == 0xF, "outputs not driven"
+        return bus.out & 0xF0
+
+    for _ in range(20):
+        await send(1)
+    # (ID, data, flipped bit, outputs after, extended): extended frames are
+    # checked and ACKed but never drive the outputs
+    frames = [(node, [0xA5], None, 0xA0, False), (0x7FF, [0x0F, 0x11], None, 0xA0, False),
+              (node, [0x30, 0x01], 30, 0xA0, False),
+              (0x1234567, [0xF0, 0x00, 0xFF], None, 0xA0, True),
+              (node << 18, [0x50], None, 0xA0, True),
+              (0x1234567, [0xF0, 0x01], 50, 0xA0, True),
+              (node, [0x50], None, 0x50, False)]
+    for ident, data, flip, want, ext in frames:
+        for b in can_line(ident, data, flip, ext):
+            await send(b)
+        await send(1)  # CRC delimiter
+        acked = await send(1) == 0  # ACK slot
+        for _ in range(11):  # ACK delimiter, end of frame, intermission
+            await send(1)
+        assert acked == (flip is None), f"frame {ident:#x} {data}: ACK {acked}"
+        assert outs() == want, f"outputs {outs():#x} after frame {ident:#x} {data}, expected {want:#x}"

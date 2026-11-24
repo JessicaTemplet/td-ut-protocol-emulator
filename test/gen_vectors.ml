@@ -802,10 +802,503 @@ module Swd = struct
         ])
 end
 
+(* ---- SPI target (mode 0) answering a 0x9F ID read and echoing: copied verbatim from test_tt_um_dual_spi_target.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module SpiTarget = struct
+  let cs = 0
+  let sck = 1
+  let mosi = 2
+  let miso = 3
+  let sink = 7
+  let id_bytes = [ 0x7D; 0x10; 0x2A ]
+
+  (* a tiny two-pass assembler: labels and instructions that may name them *)
+  type item = L of string | I of ((string -> int) -> int)
+
+  let assemble items =
+    let tbl = Hashtbl.create 16 in
+    let _ =
+      List.fold_left
+        (fun pc it ->
+          match it with
+          | L s -> Hashtbl.replace tbl s pc; pc
+          | I _ -> pc + 1)
+        0 items
+    in
+    let lookup s = try Hashtbl.find tbl s with Not_found -> failwith ("no label " ^ s) in
+    List.filter_map (function L _ -> None | I f -> Some (f lookup)) items
+
+  let i w = I (fun _ -> w)
+  let br_high p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:true ~target:(f l))
+  let br_low p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:false ~target:(f l))
+  let jump l = I (fun f -> Engine.branch_flag ~flag:7 ~branch_if_set:false ~target:(f l))
+
+  (* [drain:false] replaces the drain with a no-op: the check that it is needed *)
+  let phys_items_with ~drain =
+    let bit k =
+      let r = Printf.sprintf "r%d" k and fl = Printf.sprintf "f%d" k in
+      [ L r
+      ; br_high cs "end"
+      ; br_low sck r (* wait for SCK high *)
+      ; i (if k >= 6 then Engine.shift_in_push ~pin:mosi else Engine.shift_in ~pin:mosi)
+        (* after the 7th bit too: µE1 decodes bits 7..1 while the 8th is clocked *)
+      ; L fl
+      ; br_high cs (if k = 7 then "end_drain" else "end")
+      ; br_high sck fl (* wait for SCK low *)
+      ; i (Engine.emit_tx ~pin:miso ()) (* next MISO bit; after bit 7, the next byte's first *)
+      ]
+    in
+    [ i (Engine.release_pin ~pin:miso)
+    ; L "boot"
+    ; br_low cs "boot" (* at go, let any transaction in progress finish *)
+    ; L "idle"
+    ; br_high cs "idle" (* CS low: a transaction starts *)
+    ; i (Engine.emit_tx ~pin:miso ()) (* bit 7 of µE1's 0xFF before the first rising edge *)
+    ]
+    @ List.concat (List.init 8 bit)
+    @ [ jump "r0"
+      ; L "end_drain"
+      ; i
+          (if drain then Engine.emit_tx ~pin:sink () (* the reply to the byte just finished was never sent *)
+           else Engine.release_pin ~pin:sink)
+      ; L "end"
+      ; i (Engine.release_pin ~pin:miso)
+      ; i (Engine.pipe_ctrl_ext ~tx_reset:true ())
+      ; i Engine.pipe_status (* tell µE1 the transaction ended *)
+      ; jump "idle"
+      ]
+
+  let phys_prog = assemble (phys_items_with ~drain:true)
+
+  let pb_one b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:true ~target:(f l))
+  let pb_zero b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:false ~target:(f l))
+
+  let protocol_items =
+    let pop = i Protocol_engine.fifo_pop_instr in
+    let push b = i (Protocol_engine.tx_push b) in
+    (* Each byte arrives twice: after 7 bits (bits 7..1 of the byte in word
+       bits 6..0) and after 8. The command is decoded from the first, so once
+       the whole byte is in only bit 0 is left to test before the reply. *)
+    let byte_pair = [ pop; pb_one 15 "start"; pop; pb_one 15 "start" ] in
+    [ L "start"; push 0xFF (* the command byte's own MISO *); pop; pb_one 15 "start" ]
+    (* 0x9F = 1001 1111: bits 7..1 are word bits 6..0 of the 7-bit word *)
+    @ List.map
+        (fun b -> if (0x9F lsr (b + 1)) land 1 = 1 then pb_zero b "e_full" else pb_one b "e_full")
+        [ 6; 5; 4; 3; 2; 1; 0 ]
+    @ [ pop; pb_one 15 "start"; pb_zero 0 "echo" (* the whole byte: bit 0 *)
+      ; push (List.nth id_bytes 0) ]
+    @ byte_pair
+    @ [ push (List.nth id_bytes 1) ]
+    @ byte_pair
+    @ [ push (List.nth id_bytes 2); pb_zero 15 "loop"
+      ; L "e_full"; pop; pb_one 15 "start"; pb_zero 15 "echo"
+      ; L "loop" ]
+    @ byte_pair
+    @ [ L "echo"
+      ; i (Protocol_engine.tx_echo ())
+      ; pb_zero 15 "loop" (* data words have bit 15 clear: an unconditional jump *)
+      ]
+
+  let protocol_prog = assemble protocol_items
+
+  (* profile 0: MSB first (byte 0 bit 5); padded to 24 bytes, then the
+     loopback mask for pin 7 *)
+  let cfg_bytes = [ 0x20 ] @ List.init (Profile_table.loopback_index - 1) (fun _ -> 0) @ [ 1 lsl sink ]
+end
+
+(* ---- I2C target: 6-bit I/O expander at 0x20 with clock stretching: copied verbatim from test_tt_um_dual_i2c_target.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module I2cTarget = struct
+  let scl = 0
+  let sda = 1
+  let address = 0x20
+  let io_pins = [ 7; 6; 5; 4; 3; 2 ]
+
+  type item = L of string | I of ((string -> int) -> int)
+
+  let assemble items =
+    let tbl = Hashtbl.create 16 in
+    let _ =
+      List.fold_left
+        (fun pc it ->
+          match it with
+          | L s -> Hashtbl.replace tbl s pc; pc
+          | I _ -> pc + 1)
+        0 items
+    in
+    let lookup s = try Hashtbl.find tbl s with Not_found -> failwith ("no label " ^ s) in
+    List.filter_map (function L _ -> None | I f -> Some (f lookup)) items
+
+  let i w = I (fun _ -> w)
+  let br_high p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:true ~target:(f l))
+  let br_low p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:false ~target:(f l))
+  let jump l = I (fun f -> Engine.branch_flag ~flag:7 ~branch_if_set:false ~target:(f l))
+  let wait_fall p = i (Engine.wait_edge ~pin:p ~falling:true ~payload:0)
+  let wait_rise p = i (Engine.wait_edge ~pin:p ~falling:false ~payload:0)
+  let hold_scl = i (Engine.emit_state ~pin:scl ~level:false)
+  let free p = i (Engine.release_pin ~pin:p)
+  let marker = i Engine.pipe_status
+
+  (* the ACK bit, decided by µE1: hold SCL low, take the bit from the transmit
+     pipe (stalls until µE1 pushed it), drop the rest of that byte, let SCL go,
+     clock the 9th bit. [stretch:false] skips holding SCL: the check that the
+     stretch is needed. *)
+  let ack_bit ~stretch ~on_nack =
+    (if stretch then [ hold_scl ] else [])
+    @ [ i (Engine.emit_tx ~open_drain:true ~pin:sda ())
+      ; i (Engine.pipe_ctrl_ext ~tx_reset:true ())
+      ; free scl
+      ; wait_rise scl
+      ]
+    @ (match on_nack with Some l -> [ br_high sda l ] | None -> [])
+    @ [ wait_fall scl ]
+
+  (* [read_stop:false] leaves out the STOP check on a read byte's first bit: the
+     check that it is needed *)
+  let phys_items_with ~stretch ?(read_stop = true) () =
+    [ free scl; free sda; L "idle"; wait_fall sda; br_low scl "idle" (* START: SDA fell with SCL high *)
+    ; L "addr"; wait_fall scl ]
+    @ List.concat (List.init 7 (fun _ -> [ wait_rise scl; i (Engine.shift_in ~pin:sda); wait_fall scl ]))
+    @ [ wait_rise scl; i (Engine.shift_in_push ~pin:sda) (* address and R/W to µE1 *); br_high sda "a_rd"
+      ; wait_fall scl ]
+    @ ack_bit ~stretch ~on_nack:(Some "idle")
+    @ [ free sda; jump "wb" ]
+    @ [ L "a_rd"; wait_fall scl ]
+    @ ack_bit ~stretch ~on_nack:(Some "idle")
+    @ [ hold_scl; free sda (* our ACK ends *); jump "rb_sample" ]
+    (* a written byte. First bit: SCL high, then either SCL falls (a data bit)
+       or SDA changes (STOP if it rose, repeated START if it fell). *)
+    @ [ L "wb"; wait_rise scl; i (Engine.shift_in ~pin:sda); br_high sda "w_hi"
+      ; L "w_lo"; br_low scl "w_bits"; br_high sda "w_lo_chk"; jump "w_lo"
+      ; L "w_lo_chk"; br_low scl "w_bits" (* SCL had fallen: a data change *); marker; jump "idle" (* STOP *)
+      ; L "w_hi"; br_low scl "w_bits"; br_low sda "w_hi_chk"; jump "w_hi"
+      ; L "w_hi_chk"; br_low scl "w_bits"; marker; jump "addr" (* repeated START *)
+      ; L "w_bits" ]
+    @ List.concat
+        (List.init 7 (fun k ->
+             [ wait_rise scl
+             ; i (if k = 6 then Engine.shift_in_push ~pin:sda else Engine.shift_in ~pin:sda)
+             ; wait_fall scl
+             ]))
+    @ ack_bit ~stretch ~on_nack:None
+    @ [ free sda; jump "wb" ]
+    (* a read byte: SCL held low while the pins are sampled and µE1 relays them *)
+    @ [ L "rb"; hold_scl; L "rb_sample"
+      ; i (Engine.wait_edge ~pin:scl ~falling:false ~payload:3) (* our SCL low reaches the input *) ]
+    @ List.map (fun p -> i (Engine.shift_in ~pin:p)) io_pins
+    @ [ i (Engine.shift_in ~pin:scl); i (Engine.shift_in_push ~pin:scl) (* bits 1..0: SCL, held low *)
+      ; i (Engine.emit_tx ~open_drain:true ~pin:sda ()) (* bit 7, once µE1 has relayed the byte *)
+      ; free scl ]
+    (* bit 7's clock: a master that ACKed the previous byte and now sends STOP
+       or a repeated START (instead of a NACK) changes SDA while SCL is high.
+       If our bit 7 is a 1 the line is released and that is seen here; if it
+       is a 0 we hold SDA low and no STOP can happen, as on any I2C target:
+       the master's usual nine-clock bus recovery reaches the ACK slot, where
+       we let go. *)
+    @ (if not read_stop then [ wait_rise scl; wait_fall scl; jump "r_bits" ] else [])
+    @ [ wait_rise scl; br_high sda "r_hi"
+      ; L "r_lo"; br_low scl "r_bits"; br_high sda "r_lo_chk"; jump "r_lo"
+      ; L "r_lo_chk"; br_low scl "r_bits"; i (Engine.pipe_ctrl_ext ~tx_reset:true ()); marker; jump "idle" (* STOP *)
+      ; L "r_hi"; br_low scl "r_bits"; br_low sda "r_hi_chk"; jump "r_hi"
+      ; L "r_hi_chk"; br_low scl "r_bits"; i (Engine.pipe_ctrl_ext ~tx_reset:true ()); marker; free sda; jump "addr" (* repeated START *)
+      ; L "r_bits"; i (Engine.emit_tx ~open_drain:true ~pin:sda ()) ]
+    @ List.concat (List.init 6 (fun _ -> [ wait_rise scl; wait_fall scl; i (Engine.emit_tx ~open_drain:true ~pin:sda ()) ]))
+    @ [ wait_rise scl; wait_fall scl; free sda (* the master's ACK bit *)
+      ; wait_rise scl; br_high sda "r_nack"; wait_fall scl; jump "rb"
+      ; L "r_nack"; marker; jump "idle" (* the master is done reading *) ]
+
+  let phys_prog = assemble (phys_items_with ~stretch:true ())
+
+  let pb_one b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:true ~target:(f l))
+  let pb_zero b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:false ~target:(f l))
+  let pop = i Protocol_engine.fifo_pop_instr
+  let push b = i (Protocol_engine.tx_push b)
+
+  let protocol_items =
+    [ L "top"; pop; pb_one 15 "top" (* a status word between transactions *) ]
+    (* the 7-bit address is in bits 7..1 *)
+    @ List.map
+        (fun b -> if (address lsr (b - 1)) land 1 = 1 then pb_zero b "nack" else pb_one b "nack")
+        [ 7; 6; 5; 4; 3; 2; 1 ]
+    @ [ pb_one 0 "rd"; push 0x00 (* ACK the address: a write *)
+      ; L "wloop"; pop; pb_one 15 "top" (* STOP or repeated START *); push 0x00 (* ACK the byte *) ]
+    @ List.concat_map
+        (fun p ->
+          let r = Printf.sprintf "rel%d" p and n = Printf.sprintf "next%d" p in
+          [ pb_one p r; i (Protocol_engine.emit_state ~pin:p ~level:false); pb_zero 15 n; L r
+          ; i (Protocol_engine.release_pin ~pin:p); L n ])
+        io_pins
+    @ [ pb_zero 15 "wloop"
+      ; L "rd"; push 0x00 (* ACK the address: a read *)
+      ; L "rloop"; pop; pb_one 15 "top" (* the master NACKed: done *); i (Protocol_engine.tx_echo ())
+      ; pb_zero 15 "rloop"
+      ; L "nack"; push 0xFF; pb_zero 15 "top" ]
+
+  let protocol_prog = assemble protocol_items
+
+  (* profile 0: MSB first *)
+  let cfg_bytes = [ 0x20 ]
+end
+
+(* ---- CAN node (ID 0x123, 500 kbit/s) with ACK and CRC-gated outputs: copied verbatim from test_tt_um_dual_can.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module Can = struct
+  let rx = 0
+  let tx = 1
+  let pad = 2
+  let commit = 3
+  let outs = [ 7; 6; 5; 4 ]
+  let node_id = 0x123
+  let bit_t = 100 (* 500 kbit/s at 50 MHz *)
+  let pad_bits = [ 1; 0; 1; 0; 1; 1 ]
+
+  (* CRC-15/CAN (polynomial 0x4599, MSB first) and its inverse step *)
+  let crc_step s b =
+    let fb = ((s lsr 14) land 1) lxor b in
+    let s = (s lsl 1) land 0x7FFF in
+    if fb = 1 then s lxor 0x4599 else s
+
+  let crc_unstep s' b =
+    let fb = s' land 1 in
+    let t = if fb = 1 then s' lxor 0x4599 else s' in
+    (t lsr 1) lor (((fb lxor b) land 1) lsl 14)
+
+  (* the seed that the six pad bits bring to 0 *)
+  let seed = List.fold_left crc_unstep 0 (List.rev pad_bits)
+  let () = assert (List.fold_left crc_step seed pad_bits = 0)
+
+  type item = L of string | I of ((string -> int) -> int)
+
+  let assemble items =
+    let tbl = Hashtbl.create 64 in
+    let _ =
+      List.fold_left
+        (fun pc it ->
+          match it with
+          | L s ->
+            if Hashtbl.mem tbl s then failwith ("duplicate label " ^ s);
+            Hashtbl.replace tbl s pc;
+            pc
+          | I _ -> pc + 1)
+        0 items
+    in
+    let lookup s = try Hashtbl.find tbl s with Not_found -> failwith ("no label " ^ s) in
+    List.filter_map (function L _ -> None | I f -> Some (f lookup)) items
+
+  let i w = I (fun _ -> w)
+  let br_high p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:true ~target:(f l))
+  let br_low p l = I (fun f -> Engine.branch_cond ~pin:p ~branch_if_high:false ~target:(f l))
+  let jump l = I (fun f -> Engine.branch_flag ~flag:7 ~branch_if_set:false ~target:(f l))
+  let wait n = i (Engine.wait_edge ~pin:7 ~falling:true ~payload:n)
+
+  (* The word µE0 pushes for a stuff bit instead of a status word: a capture
+     record on pin 5, bits 15..13 = 101 (a status word has bit 13 clear while
+     fewer than 32 bytes have arrived; the end marker, pin 7, is 111). *)
+  let stuff_mark = i (Engine.capture ~pin:5)
+
+  (* [with_pad:false] skips the six alignment bits, [stuff_marks:false] pushes
+     a status word for stuff bits too: the checks that each is needed *)
+  let phys_items_with ~with_pad ?(stuff_marks = true) () =
+    (* One state per bit, named by the run of equal bits so far on the line:
+       s<level>_<n>, n = 1..4 equal bits; u<level> after five (the next bit is
+       a stuff bit if it differs); r6 after six recessive (a seventh ends the
+       frame); d6 after six or more dominant (an error flag). Every bit pushes
+       one word at its end, so µE1 can time the ACK slot by counting words; a
+       stuff bit's word is [stuff_mark], so µE1 can also count exactly the
+       frame's own bits (an extended frame's CRC ends four bits after a byte
+       boundary, and a stuff bit may fall among those four). *)
+    let st l n = if n >= 5 then Printf.sprintf "u%d" l else Printf.sprintf "s%d_%d" l n in
+    let bit_state lab ~(on1 : string * bool) ~(on0 : string * bool) =
+      let push stuffed = if stuffed && stuff_marks then stuff_mark else i Engine.pipe_status in
+      let z = lab ^ "_z" in
+      [ L lab
+      ; i (Engine.pipe_bit_sync ~pin:rx)
+      ; br_low rx z
+      ; wait 40 (* to the end of the bit *)
+      ; push (snd on1)
+      ; jump (fst on1)
+      ; L z
+      ; wait 40
+      ; push (snd on0)
+      ; jump (fst on0)
+      ]
+    in
+    let runs =
+      List.concat_map
+        (fun l ->
+          List.concat_map
+            (fun n ->
+              let same = (st l (n + 1), false) and other = (st (1 - l) 1, false) in
+              if l = 1 then bit_state (st l n) ~on1:same ~on0:other else bit_state (st l n) ~on1:other ~on0:same)
+            [ 1; 2; 3; 4 ])
+        [ 1; 0 ]
+    in
+    let states =
+      runs
+      @ bit_state "u1" ~on1:("r6", false) ~on0:(st 0 1, true) (* a 0 here is a stuff bit *)
+      @ bit_state "u0" ~on1:(st 1 1, true) ~on0:("d6", false) (* a 1 here is a stuff bit *)
+      @ bit_state "r6" ~on1:("eof", false) ~on0:(st 0 1, false)
+      @ bit_state "d6" ~on1:(st 1 1, false) ~on0:("d6", false)
+    in
+    List.map (fun p -> i (Engine.emit_state ~pin:p ~level:false)) outs
+    (* bus integration at go: 11 recessive bit times in a row *)
+    @ [ L "boot" ]
+    @ List.concat (List.init 11 (fun _ -> [ wait (bit_t - 2); br_low rx "boot" ]))
+    @ [ L "idle"; i (Engine.pipe_ctrl_ext ~reset:true ()) (* also arms the clock recovery *) ]
+    @ (if with_pad then
+         List.concat_map
+           (fun b -> [ i (Engine.emit_state ~pin:pad ~level:(b = 1)); wait 5; i (Engine.pipe_bit ~pin:pad) ])
+           pad_bits
+       else [])
+    @ [ i (Engine.pipe_bit_sync ~pin:rx) (* SOF: the clock starts at its edge *); jump (st 0 1) ]
+    @ states
+    (* seven recessive bits: the frame is over *)
+    @ [ L "eof"; br_high commit "apply"
+      ; i (Engine.capture ~pin:7) (* end marker for µE1 *)
+      ; i (Engine.emit_tx ~pin:pad ()) (* drop the parked byte *)
+      ; i (Engine.pipe_ctrl_ext ~tx_reset:true ())
+      ; jump "idle"
+      ; L "apply"
+      ; i (Engine.capture ~pin:7)
+      ; i (Engine.emit_tx ~pin:pad ()) (* bit 7 of byte 3 is DLC0 *) ]
+    @ List.map (fun p -> i (Engine.emit_tx ~pin:p ())) outs
+    @ [ i (Engine.pipe_ctrl_ext ~tx_reset:true ()); jump "idle" ]
+
+  let phys_prog = assemble (phys_items_with ~with_pad:true ())
+
+  let pb_one b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:true ~target:(f l))
+  let pb_zero b l = I (fun f -> Protocol_engine.branch_word ~bit:b ~branch_if_one:false ~target:(f l))
+  let pop = i Protocol_engine.fifo_pop_instr
+  let pemit p v = i (Protocol_engine.emit_state ~pin:p ~level:v)
+
+  (* µE1. Words: bit 15 clear = a data byte; bit 15 and 14 set = µE0's end
+     marker (a capture record on pin 7); else a status word. *)
+  let protocol_items =
+    let n = ref 0 in
+    let fresh s =
+      incr n;
+      Printf.sprintf "%s_%d" s !n
+    in
+    (* wait for the next data byte; an end marker first means the frame was cut short *)
+    let next_byte ~abort =
+      let l = fresh "nb" and got = fresh "got" in
+      [ L l; pop; pb_zero 15 got; pb_one 14 abort; pb_one 15 l; L got ]
+    in
+    (* expected bit [b] of the current byte, else go to [miss] *)
+    let expect b v miss = if v = 1 then pb_zero b miss else pb_one b miss in
+    let id_bit k = (node_id lsr k) land 1 in
+    (* everything after byte 2's ID check, for a matching ([m]) or other ID *)
+    let tail m =
+      let s x = Printf.sprintf "%s_%s" x (if m then "m" else "o") in
+      (* r more bytes to come (the data after byte 3, and the CRC's last byte).
+         r = 1 means no data byte at all (DLC 0, or a remote frame): byte 3 is
+         DLC0 and CRC bits, never applied, so even a matching frame continues
+         in the other-ID chain *)
+      let after_b3 r =
+        if r = 1 then Printf.sprintf "e1_o" else s (Printf.sprintf "e%d" r)
+      in
+      let group g =
+        (* DLC3..1 = 0 g: n = 2g + DLC0 *)
+        [ L (s (Printf.sprintf "g%d" g)) ]
+        @ next_byte ~abort:(s "abort_np")
+        @ [ i (Protocol_engine.tx_echo ()) (* park byte 3 *); pb_one 7 (after_b3 ((2 * g) + 2)); pb_zero 7 (after_b3 ((2 * g) + 1)) ]
+      in
+      [ L (s "b2"); pb_one 4 "ext" (* IDE: an extended frame *)
+      ; pb_one 5 (s "rtr") (* a remote frame has a DLC but no data *)
+      ; pb_one 2 (s "n8") (* DLC 8..15 = 8 bytes *)
+      ; pb_one 1 (s "hi"); pb_one 0 (s "g1"); pb_zero 0 (s "g0")
+      ; L (s "hi"); pb_one 0 (s "g3"); pb_zero 0 (s "g2") ]
+      @ List.concat_map group [ 0; 1; 2; 3 ]
+      @ [ L (s "n8") ] @ next_byte ~abort:(s "abort_np") @ [ i (Protocol_engine.tx_echo ()); pb_zero 15 (after_b3 9) ]
+      @ [ L (s "rtr") ] @ next_byte ~abort:(s "abort_np") @ [ i (Protocol_engine.tx_echo ()); pb_zero 15 (after_b3 1) ]
+      @ List.concat_map
+          (fun r -> [ L (s (Printf.sprintf "e%d" r)) ] @ next_byte ~abort:(s "abort_p"))
+          [ 9; 8; 7; 6; 5; 4; 3; 2; 1 ]
+      (* the word after the last byte is the status at the end of the CRC *)
+      @ [ pop; pb_zero 0 (s "wait_end") (* crc_ok *); pb_one 1 (s "wait_end") (* stuff error *)
+        ; L (s "delim"); pop; pb_one 13 (s "delim") (* a stuff bit after the CRC *)
+        ; pb_one 2 (s "delim") (* until a status with aligned low: the delimiter's *)
+        ; pemit tx false (* ACK slot *); pop; pemit tx true ]
+      @ (if m then [ pemit commit true ] else [])
+      @ [ pb_one 15 (s "wait_end")
+        ; L (s "abort_np"); i (Protocol_engine.tx_push 0xFF) (* one parked byte per frame, always *)
+        ; pb_one 15 (s "done") ]
+      @ [ L (s "abort_p"); pb_one 15 (s "done") ]
+      @ [ L (s "wait_end"); pop; pb_zero 15 (s "wait_end"); pb_zero 14 (s "wait_end") ]
+      @ [ L (s "done"); pemit commit false; pb_one 15 "top" ]
+    in
+    [ pemit tx true; pemit commit false; L "top" ]
+    @ next_byte ~abort:"abort0"
+    (* byte 0: six pad bits, SOF, ID10 *)
+    @ [ expect 0 (id_bit 10) "o0" ]
+    @ next_byte ~abort:"abort0"
+    @ List.map (fun k -> expect (k - 2) (id_bit k) "o1") [ 9; 8; 7; 6; 5; 4; 3; 2 ]
+    @ next_byte ~abort:"abort0"
+    @ [ expect 7 (id_bit 1) "b2_o"; expect 6 (id_bit 0) "b2_o"; pb_one 15 "b2_m" (* never: fall into the matched tail *) ]
+    @ [ pb_zero 15 "b2_m" ]
+    @ tail true
+    @ [ L "o0" ] @ next_byte ~abort:"abort0" @ [ L "o1" ] @ next_byte ~abort:"abort0" @ [ pb_zero 15 "b2_o" ]
+    @ tail false
+    (* An extended frame (any ID): checked and ACKed, never applied. Bytes 2..5
+       hold ID bits, SRR, IDE, RTR, r1, r0 and the DLC (byte 5 bits 6..3);
+       after byte 5 come n data bytes and one byte of CRC, and the CRC's last
+       four bits follow: four more frame bits, counted on µE0's words with
+       stuff bits' marks skipped. *)
+    @ [ L "ext"; i (Protocol_engine.tx_push 0xFF) (* the parked byte, never committed *) ]
+    @ next_byte ~abort:"abort_p_o" (* byte 3 *)
+    @ next_byte ~abort:"abort_p_o" (* byte 4: ..., RTR, r1 *)
+    @ [ pb_one 1 "x_rtr" ]
+    @ next_byte ~abort:"abort_p_o" (* byte 5: r0, DLC, data *)
+    @ [ pb_one 6 "x9" (* DLC 8..15 *)
+      ; pb_one 5 "x_hi"; pb_one 4 "x_01"; pb_one 3 "x2"; pb_zero 3 "x1"
+      ; L "x_01"; pb_one 3 "x4"; pb_zero 3 "x3"
+      ; L "x_hi"; pb_one 4 "x_11"; pb_one 3 "x6"; pb_zero 3 "x5"
+      ; L "x_11"; pb_one 3 "x8"; pb_zero 3 "x7"
+      ; L "x_rtr" ]
+    @ next_byte ~abort:"abort_p_o"
+    @ [ pb_zero 15 "x1" (* a remote frame: no data, whatever its DLC *) ]
+    @ List.concat_map (fun r -> [ L (Printf.sprintf "x%d" r) ] @ next_byte ~abort:"abort_p_o") [ 9; 8; 7; 6; 5; 4; 3; 2; 1 ]
+    @ [ pop; pb_one 14 "done_o" (* the status of the bit that completed the last byte *) ]
+    @ List.concat_map
+        (fun k ->
+          let l = Printf.sprintf "xb%d" k in
+          [ L l; pop; pb_one 14 "done_o"; pb_one 13 l (* a stuff bit: not a frame bit *) ])
+        [ 1; 2; 3; 4 ]
+    @ [ pb_zero 0 "wait_end_o" (* crc_ok after the CRC's last bit *); pb_one 1 "wait_end_o" (* stuff error *)
+      ; L "x_delim"; pop; pb_one 14 "done_o"; pb_one 13 "x_delim" (* a stuff bit after the CRC *)
+      ; pemit tx false (* ACK slot *); pop; pemit tx true; pb_one 15 "wait_end_o" ]
+    @ [ L "abort0"; i (Protocol_engine.tx_push 0xFF); pb_one 15 "top" ]
+
+  let protocol_prog = assemble protocol_items
+
+  let profile =
+    [ 0x2E (* stuffing (either polarity), CRC, MSB first *); 5; 14 (* CRC width 15 *); 0x99; 0x45
+    ; seed land 0xFF; seed lsr 8; 0; 0 (* residue 0 *); 0; 0; 0; 0; 0; 0; 0
+    ; 0x11 (* clock recovery on RX, gain shift 1 *); 0; bit_t; 0 (* period 100 cycles *)
+    ; bit_t / 4 (* window *); 0x09 (* learn the period, shift 4 *); 0; 0 ]
+
+  let cfg_bytes = profile @ [ (1 lsl pad) lor (1 lsl commit) ]
+end
+
 [@@@warning "+32"]
 
 let () =
   match Array.to_list Sys.argv with
+  | [ _; "spi_target" ] ->
+    Printf.printf
+      "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"half\": 25,\n  \"id_bytes\": %s,\n  \"pins\": {\"cs\": %d, \"sck\": %d, \"mosi\": %d, \"miso\": %d},\n  \"phys\": %s,\n  \"protocol\": %s\n}\n"
+      (json_list SpiTarget.cfg_bytes) (json_list SpiTarget.id_bytes) SpiTarget.cs SpiTarget.sck SpiTarget.mosi
+      SpiTarget.miso (json_list SpiTarget.phys_prog) (json_list SpiTarget.protocol_prog)
+  | [ _; "i2c_target" ] ->
+    Printf.printf
+      "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"address\": %d,\n  \"pins\": {\"scl\": %d, \"sda\": %d},\n  \"phys\": %s,\n  \"protocol\": %s\n}\n"
+      (json_list I2cTarget.cfg_bytes) I2cTarget.address I2cTarget.scl I2cTarget.sda
+      (json_list I2cTarget.phys_prog) (json_list I2cTarget.protocol_prog)
+  | [ _; "can" ] ->
+    Printf.printf
+      "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"bit_cycles\": %d,\n  \"node_id\": %d,\n  \"pins\": {\"rx\": %d, \"tx\": %d, \"pad\": %d, \"commit\": %d},\n  \"phys\": %s,\n  \"protocol\": %s\n}\n"
+      (json_list Can.cfg_bytes) Can.bit_t Can.node_id Can.rx Can.tx Can.pad Can.commit
+      (json_list Can.phys_prog) (json_list Can.protocol_prog)
   | [ _; "swd" ] ->
     Printf.printf
       "{

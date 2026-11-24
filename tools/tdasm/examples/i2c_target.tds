@@ -1,0 +1,275 @@
+; I2C target through tt_um_dual's real pins: a 6-bit I/O expander.
+;
+; Every earlier I2C program makes the chip the master. Here an external
+; master addresses it, and the chip behaves like the common
+; quasi-bidirectional I/O expanders (PCF8574 style) at 7-bit address
+; 0x20:
+; - a write sets pins uio 7..2 from bits 7..2 of each data byte: a 0
+;   drives the pin low, a 1 releases it (pulled up, usable as an input);
+; - a read returns the levels of uio 7..2 in bits 7..2 (bits 1..0 read
+;   0), sampled when the byte starts, so a released pin reads what the
+;   outside world drives;
+; - any other address is not acknowledged, and the chip never touches
+;   SDA or SCL during that transaction.
+;
+; Nothing in the chip knows I2C target mode:
+; - µE0 finds START (SDA falling while SCL is high) and follows the
+;   master's clock. On the first bit of each written byte it polls both
+;   lines, so a STOP or repeated START there is seen instead of a data
+;   bit, and tells µE1 with a status word (bit 15 set);
+; - every ACK is decided by µE1. After the 8th bit µE0 holds SCL low
+;   (I2C clock stretching) and takes the ACK bit from the transmit pipe:
+;   µE1 pushes 0x00 (ACK) or 0xFF (NACK), and the pipe stalls until it
+;   does, so the master simply waits however long µE1 needs. A read
+;   byte is stretched the same way while µE1 relays the sampled pins;
+; - µE1 compares the address, follows the R/W bit, and on a write sets
+;   the six pins itself (µE1 owns uio 7..2, µE0 owns SCL and SDA).
+;
+; The bench is an independent I2C master with open-drain lines and
+; pull-ups that honours clock stretching, plus external switches on the
+; I/O pins (open drain too: a pin reads low if either side pulls it).
+;
+; pins: uio 0 SCL, uio 1 SDA (both open drain, pulled up), uio 7..2 the
+; I/O pins.
+;
+; Same program as test_tt_um_dual_i2c_target.ml / gen_vectors.ml's I2cTarget module
+; (test.sh checks that this file assembles to exactly its words).
+
+.prescale 0
+.cfg 0x20
+; profile 0: MSB first
+
+.phys
+        release 0
+        release 1
+idle:
+        wait_fall 1
+        br_low 0 idle
+addr:
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift_push 1
+        br_high 1 a_rd
+        wait_fall 0
+        emit 0 0
+        emit_tx 1 open_drain
+        pipe_ctrl tx_reset
+        release 0
+        wait_rise 0
+        br_high 1 idle
+        wait_fall 0
+        release 1
+        br_noflag 7 wb
+a_rd:
+        wait_fall 0
+        emit 0 0
+        emit_tx 1 open_drain
+        pipe_ctrl tx_reset
+        release 0
+        wait_rise 0
+        br_high 1 idle
+        wait_fall 0
+        emit 0 0
+        release 1
+        br_noflag 7 rb_sample
+wb:
+        wait_rise 0
+        shift 1
+        br_high 1 w_hi
+w_lo:
+        br_low 0 w_bits
+        br_high 1 w_lo_chk
+        br_noflag 7 w_lo
+w_lo_chk:
+        br_low 0 w_bits
+        pipe_status
+        br_noflag 7 idle
+w_hi:
+        br_low 0 w_bits
+        br_low 1 w_hi_chk
+        br_noflag 7 w_hi
+w_hi_chk:
+        br_low 0 w_bits
+        pipe_status
+        br_noflag 7 addr
+w_bits:
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift 1
+        wait_fall 0
+        wait_rise 0
+        shift_push 1
+        wait_fall 0
+        emit 0 0
+        emit_tx 1 open_drain
+        pipe_ctrl tx_reset
+        release 0
+        wait_rise 0
+        wait_fall 0
+        release 1
+        br_noflag 7 wb
+rb:
+        emit 0 0
+rb_sample:
+        wait_rise 0 3
+        shift 7
+        shift 6
+        shift 5
+        shift 4
+        shift 3
+        shift 2
+        shift 0
+        shift_push 0
+        emit_tx 1 open_drain
+        release 0
+        wait_rise 0
+        br_high 1 r_hi
+r_lo:
+        br_low 0 r_bits
+        br_high 1 r_lo_chk
+        br_noflag 7 r_lo
+r_lo_chk:
+        br_low 0 r_bits
+        pipe_ctrl tx_reset
+        pipe_status
+        br_noflag 7 idle
+r_hi:
+        br_low 0 r_bits
+        br_low 1 r_hi_chk
+        br_noflag 7 r_hi
+r_hi_chk:
+        br_low 0 r_bits
+        pipe_ctrl tx_reset
+        pipe_status
+        release 1
+        br_noflag 7 addr
+r_bits:
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        emit_tx 1 open_drain
+        wait_rise 0
+        wait_fall 0
+        release 1
+        wait_rise 0
+        br_high 1 r_nack
+        wait_fall 0
+        br_noflag 7 rb
+r_nack:
+        pipe_status
+        br_noflag 7 idle
+
+.protocol
+top:
+        pop
+        br_bit1 15 top
+        br_bit1 7 nack
+        br_bit0 6 nack
+        br_bit1 5 nack
+        br_bit1 4 nack
+        br_bit1 3 nack
+        br_bit1 2 nack
+        br_bit1 1 nack
+        br_bit1 0 rd
+        tx_push 0x00
+wloop:
+        pop
+        br_bit1 15 top
+        tx_push 0x00
+        br_bit1 7 rel7
+        emit 7 0
+        br_bit0 15 next7
+rel7:
+        release 7
+next7:
+        br_bit1 6 rel6
+        emit 6 0
+        br_bit0 15 next6
+rel6:
+        release 6
+next6:
+        br_bit1 5 rel5
+        emit 5 0
+        br_bit0 15 next5
+rel5:
+        release 5
+next5:
+        br_bit1 4 rel4
+        emit 4 0
+        br_bit0 15 next4
+rel4:
+        release 4
+next4:
+        br_bit1 3 rel3
+        emit 3 0
+        br_bit0 15 next3
+rel3:
+        release 3
+next3:
+        br_bit1 2 rel2
+        emit 2 0
+        br_bit0 15 next2
+rel2:
+        release 2
+next2:
+        br_bit0 15 wloop
+rd:
+        tx_push 0x00
+rloop:
+        pop
+        br_bit1 15 top
+        tx_echo
+        br_bit0 15 rloop
+nack:
+        tx_push 0xFF
+        br_bit0 15 top
