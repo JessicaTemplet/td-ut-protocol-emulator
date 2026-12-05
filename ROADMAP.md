@@ -599,7 +599,9 @@ Shadow trace goes from 4 records to 64.
   each side of all six macros (pins are on the top edge, so no pin access is lost).
 - Harden (`tt_tool --harden`, 50 MHz, all three corners): Magic DRC 0, route DRC 0, LVS clean, antenna 0, no
   max slew/cap violations. Worst setup slack +2.20 ns (slow corner), worst hold slack +0.10 ns (fast corner).
-  Utilization 42.4%, 6 macros, 10.3 mW.
+  Utilization 42.4%, 6 macros, 10.3 mW. TT precheck passes on the 8x4 template.
+- Gate level: the cocotb bench on the hardened 8x4 netlist (`tt_submission/tt_um_dual.v`, all six SRAM macros on the
+  vendor model) passes 10 of 10, `shadow_deep_trace` included (`scripts/run_gl_test.sh gates`, about 9 minutes).
 
 ## 18. Practical notes
 
