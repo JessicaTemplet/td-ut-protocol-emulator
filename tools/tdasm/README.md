@@ -29,7 +29,7 @@ AXIOM=/path/to/Axiom/.axiom-bin/axiom ./test.sh
 
 `test.sh` builds `tdasm` and checks two things:
 
-- The seven examples assemble to exactly the prescale, config bytes and program words that `test/gen_vectors.ml` produces (`gl_test/*_vectors.json` in this repo). Those are the same vectors cocotb replays against the shipped Verilog and the gate-level netlist.
+- The thirteen examples assemble to exactly the prescale, config bytes and program words that `test/gen_vectors.ml` produces (`gl_test/*_vectors.json` in this repo). Those are the same vectors cocotb replays against the shipped Verilog and the gate-level netlist.
 - Every file in `tests/bad/` is refused with the expected error message.
 - `.profile` bytes land at config index 32N + k, and the `.loopback` mask at index 24.
 
@@ -104,6 +104,12 @@ The order and checksum follow `dual_loader.ml`: the prescale byte, then the conf
 | `examples/usb_rx_rec.tds` | USB low-speed receive sampling from the bit-clock recovery: no calibrated waits, tolerates a sender off by 1.5%. |
 | `examples/eth_rx.tds` | 10 Mbit Ethernet receive at 50 MHz: Manchester decoding, delimiter hunt and CRC-32 in hardware, one µE0 instruction per frame. |
 | `examples/usb_tx.tds` | USB low-speed transmit: µE1 pushes a DATA0 packet, µE0 sends it through the transmit pipe on differential D-/D+ with the CRC appended, then the EOP. |
+| `examples/uart_echo.tds` | UART 8N1 echo at 115200: timed waits, the bit pipe and the transmit pipe on their all-zero default profile (plain LSB-first shifters), framing-error flag, an idle gate that resynchronises at power-up and after a framing error. |
+| `examples/ps2_uart.tds` | PS/2 keyboard to UART bridge: odd parity checked by the bit pipe as a 1-bit CRC, PS/2's host inhibit (CLK held low) as flow control while each byte goes out as UART, a start-up inhibit and the glitch filter on CLK and DATA. |
+| `examples/swd_dpidr.tds` | SWD host: line reset and request clocked out of the transmit pipe by one loop, the 32 data bits counted by the same pipe, ACK decided by µE1 (WAIT is retried, FAULT raises ERR), DPIDR read with even parity as a 1-bit CRC, then sent as four UART bytes. |
+| `examples/spi_target.tds` | SPI target (mode 0): µE0 follows the master's SCK by polling, CS checked on every bit; µE1 answers 0x9F with a 3-byte ID and echoes anything else one byte later, decoding the command from its first 7 bits (µE0 hands each byte over twice) so SCK can reach 4.17 MHz; a reply left queued by CS rising mid-bit is drained into a looped pin. |
+| `examples/i2c_target.tds` | I2C target: a 6-bit I/O expander at 0x20. Every ACK comes from µE1 through the transmit pipe while µE0 holds SCL low (clock stretching for free); STOP and repeated START are polled on the first bit of each written byte, and of each read byte for a master that ACKs its last byte. |
+| `examples/can_node.tds` | CAN node (500 kbit/s, standard and extended frames, outputs on ID 0x123): bit-clock recovery, destuffing and CRC-15 in the bit pipe, six alignment bits and a CRC seed so the CRC ends on a byte boundary, ACK driven by µE1, outputs committed through a looped pin only after the CRC passes; µE0 tracks stuffing runs itself and marks stuff bits so µE1 can count to an extended frame's CRC end, four bits past a byte boundary. |
 | `examples/selftest.tds` | On-chip loopback self-test with nothing attached: `.loopback` loops pin 0 back, a USB packet goes out through the transmit pipe and back in through the receive pipe, and µE1 raises PASS (pin 4) and DONE (pin 5). |
 
 ## Notes

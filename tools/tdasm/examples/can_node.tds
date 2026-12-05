@@ -1,0 +1,747 @@
+; CAN node (classic CAN, 500 kbit/s) through tt_um_dual's real pins.
+;
+; The chip joins a CAN bus through a transceiver (RX, TX) and behaves
+; like a small actuator node:
+; - it receives every frame, standard (11-bit ID) or extended (29-bit),
+;   destuffs it and checks its CRC-15;
+; - it acknowledges every good frame in the ACK slot (dominant), as each
+;   receiver on a CAN bus must, and never one with a bad CRC or a stuff
+;   error;
+; - standard frames with ID 0x123 drive output pins uio 7..4 from bits
+;   7..4 of the first data byte, but only once the frame's CRC has
+;   passed: a corrupted frame never reaches the outputs.
+; It is a permanently error-passive receiver: such a node may only send
+; passive (recessive) error flags, which leave the bus unchanged, so a
+; bad frame is simply not acknowledged. (An error-active node must keep
+; error counters so a faulty node cannot jam the bus; µE1 has no
+; registers to keep them in.)
+;
+; CAN was not a design target. How the chip does it:
+; - the bit-clock recovery (period 100 cycles) starts at the
+;   start-of-frame edge and follows the sender; the receive pipe destuffs
+;   (either polarity, CAN's rule) and runs CRC-15 over every bit;
+; - alignment: a frame's bits up to the end of its CRC are 34 + 8n, not a
+;   whole number of bytes, so the pipe would finish the CRC mid-byte where
+;   µE1 cannot see it. Before each frame µE0 feeds six bits of its own
+;   (101011, through an internal looped pin) into the pipe, and the
+;   profile's CRC seed is chosen so those six bits bring the CRC register
+;   to exactly 0, CAN's own start value. The CRC is unchanged, and it now
+;   ends on a byte boundary: the status word right after byte 5 + n holds
+;   its exact result;
+; - µE0 pushes one word at the end of every bit and follows the run of
+;   equal bits on the line, CAN's stuffing rule: a stuff bit's word is a
+;   mark (a capture record, bits 15..13 = 101) instead of a status word,
+;   and seven recessive bits in a row end the frame. µE1 reads the ID and
+;   DLC, counts the data bytes, checks the CRC, waits for the delimiter,
+;   and drives TX dominant for the ACK slot itself, timed by counting
+;   words;
+; - an extended frame's CRC ends four bits after a byte boundary
+;   (6 + 54 + 8n), and a stuff bit may fall among those four. µE1 counts
+;   the four frame bits on µE0's words, skipping stuff marks, and checks
+;   the CRC on the fourth; without the marks it would check one bit early;
+; - µE1 has no data register, so it parks byte 3 (bits 6..3 = data bits
+;   7..4) in the transmit FIFO as soon as it arrives and raises a looped
+;   COMMIT pin only if the ID matched and the CRC passed. At the end of the
+;   frame µE0 replays that byte onto the outputs when COMMIT is set, and
+;   drops it otherwise.
+;
+; The bench is an independent CAN transmitter (its own CRC-15 and
+; stuffing) on a wired-AND bus with the chip's TX, which checks for the
+; ACK at the ACK slot's sample point.
+;
+; pins: uio 0 RX, uio 1 TX, uio 2 PAD and uio 3 COMMIT (both looped back
+; inside the chip, `.loopback 0x0C`, pads never driven), uio 7..4 the
+; outputs.
+;
+; Same program as test_tt_um_dual_can.ml / gen_vectors.ml's Can module
+; (test.sh checks that this file assembles to exactly its words).
+
+.prescale 0
+.cfg 0x2E 0x05 0x0E 0x99 0x45 0x00 0x56 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x00 0x11 0x00 0x64 0x00 0x19 0x09
+.loopback 0x0C
+; profile 0: CRC-15 (0x4599) seeded so the 6 pad bits cancel, either-polarity destuffing,
+; clock recovery on pin 0 (period 100, window 25); pins 2 and 3 looped back
+
+.phys
+        emit 7 0
+        emit 6 0
+        emit 5 0
+        emit 4 0
+boot:
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+        wait_fall 7 98
+        br_low 0 boot
+idle:
+        pipe_ctrl reset
+        emit 2 1
+        wait_fall 7 5
+        pipe_bit 2
+        emit 2 0
+        wait_fall 7 5
+        pipe_bit 2
+        emit 2 1
+        wait_fall 7 5
+        pipe_bit 2
+        emit 2 0
+        wait_fall 7 5
+        pipe_bit 2
+        emit 2 1
+        wait_fall 7 5
+        pipe_bit 2
+        emit 2 1
+        wait_fall 7 5
+        pipe_bit 2
+        pipe_bit 0 sync
+        br_noflag 7 s0_1
+s1_1:
+        pipe_bit 0 sync
+        br_low 0 s1_1_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_2
+s1_1_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_1
+s1_2:
+        pipe_bit 0 sync
+        br_low 0 s1_2_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_3
+s1_2_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_1
+s1_3:
+        pipe_bit 0 sync
+        br_low 0 s1_3_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_4
+s1_3_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_1
+s1_4:
+        pipe_bit 0 sync
+        br_low 0 s1_4_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 u1
+s1_4_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_1
+s0_1:
+        pipe_bit 0 sync
+        br_low 0 s0_1_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_1
+s0_1_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_2
+s0_2:
+        pipe_bit 0 sync
+        br_low 0 s0_2_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_1
+s0_2_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_3
+s0_3:
+        pipe_bit 0 sync
+        br_low 0 s0_3_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_1
+s0_3_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_4
+s0_4:
+        pipe_bit 0 sync
+        br_low 0 s0_4_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_1
+s0_4_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 u0
+u1:
+        pipe_bit 0 sync
+        br_low 0 u1_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 r6
+u1_z:
+        wait_fall 7 40
+        capture 5
+        br_noflag 7 s0_1
+u0:
+        pipe_bit 0 sync
+        br_low 0 u0_z
+        wait_fall 7 40
+        capture 5
+        br_noflag 7 s1_1
+u0_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 d6
+r6:
+        pipe_bit 0 sync
+        br_low 0 r6_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 eof
+r6_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s0_1
+d6:
+        pipe_bit 0 sync
+        br_low 0 d6_z
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 s1_1
+d6_z:
+        wait_fall 7 40
+        pipe_status
+        br_noflag 7 d6
+eof:
+        br_high 3 apply
+        capture 7
+        emit_tx 2
+        pipe_ctrl tx_reset
+        br_noflag 7 idle
+apply:
+        capture 7
+        emit_tx 2
+        emit_tx 7
+        emit_tx 6
+        emit_tx 5
+        emit_tx 4
+        pipe_ctrl tx_reset
+        br_noflag 7 idle
+
+.protocol
+        emit 1 1
+        emit 3 0
+top:
+nb_95:
+        pop
+        br_bit0 15 got_96
+        br_bit1 14 abort0
+        br_bit1 15 top
+got_96:
+        br_bit1 0 o0
+nb_93:
+        pop
+        br_bit0 15 got_94
+        br_bit1 14 abort0
+        br_bit1 15 nb_93
+got_94:
+        br_bit1 7 got_60
+        br_bit0 6 got_60
+        br_bit1 5 got_60
+        br_bit1 4 got_60
+        br_bit0 3 got_60
+        br_bit1 2 got_60
+        br_bit1 1 got_60
+        br_bit1 0 got_60
+nb_91:
+        pop
+        br_bit0 15 got_92
+        br_bit1 14 abort0
+        br_bit1 15 nb_91
+got_92:
+        br_bit0 7 b2_o
+        br_bit0 6 b2_o
+        br_bit1 15 b2_m
+        br_bit0 15 b2_m
+b2_m:
+        br_bit1 4 ext
+        br_bit1 5 rtr_m
+        br_bit1 2 n8_m
+        br_bit1 1 hi_m
+        br_bit1 0 g1_m
+        br_bit0 0 g0_m
+hi_m:
+        br_bit1 0 g3_m
+        br_bit0 0 g2_m
+g0_m:
+nb_83:
+        pop
+        br_bit0 15 got_84
+        br_bit1 14 abort_np_m
+        br_bit1 15 g0_m
+got_84:
+        tx_echo
+        br_bit1 7 got_74
+        br_bit0 7 got_42
+g1_m:
+nb_85:
+        pop
+        br_bit0 15 got_86
+        br_bit1 14 abort_np_m
+        br_bit1 15 g1_m
+got_86:
+        tx_echo
+        br_bit1 7 got_70
+        br_bit0 7 got_72
+g2_m:
+nb_87:
+        pop
+        br_bit0 15 got_88
+        br_bit1 14 abort_np_m
+        br_bit1 15 g2_m
+got_88:
+        tx_echo
+        br_bit1 7 got_66
+        br_bit0 7 got_68
+g3_m:
+nb_89:
+        pop
+        br_bit0 15 got_90
+        br_bit1 14 abort_np_m
+        br_bit1 15 g3_m
+got_90:
+        tx_echo
+        br_bit1 7 got_62
+        br_bit0 7 got_64
+n8_m:
+nb_81:
+        pop
+        br_bit0 15 got_82
+        br_bit1 14 abort_np_m
+        br_bit1 15 n8_m
+got_82:
+        tx_echo
+        br_bit0 15 e9_m
+rtr_m:
+nb_79:
+        pop
+        br_bit0 15 got_80
+        br_bit1 14 abort_np_m
+        br_bit1 15 rtr_m
+got_80:
+        tx_echo
+        br_bit0 15 got_42
+e9_m:
+nb_61:
+        pop
+        br_bit0 15 got_62
+        br_bit1 14 abort_p_m
+        br_bit1 15 e9_m
+got_62:
+e8_m:
+nb_63:
+        pop
+        br_bit0 15 got_64
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_62
+got_64:
+e7_m:
+nb_65:
+        pop
+        br_bit0 15 got_66
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_64
+got_66:
+e6_m:
+nb_67:
+        pop
+        br_bit0 15 got_68
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_66
+got_68:
+e5_m:
+nb_69:
+        pop
+        br_bit0 15 got_70
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_68
+got_70:
+e4_m:
+nb_71:
+        pop
+        br_bit0 15 got_72
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_70
+got_72:
+e3_m:
+nb_73:
+        pop
+        br_bit0 15 got_74
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_72
+got_74:
+e2_m:
+nb_75:
+        pop
+        br_bit0 15 got_76
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_74
+got_76:
+e1_m:
+nb_77:
+        pop
+        br_bit0 15 got_78
+        br_bit1 14 abort_p_m
+        br_bit1 15 got_76
+got_78:
+        pop
+        br_bit0 0 wait_end_m
+        br_bit1 1 wait_end_m
+delim_m:
+        pop
+        br_bit1 13 delim_m
+        br_bit1 2 delim_m
+        emit 1 0
+        pop
+        emit 1 1
+        emit 3 1
+        br_bit1 15 wait_end_m
+abort_np_m:
+        tx_push 0xFF
+        br_bit1 15 done_m
+abort_p_m:
+        br_bit1 15 done_m
+wait_end_m:
+        pop
+        br_bit0 15 wait_end_m
+        br_bit0 14 wait_end_m
+done_m:
+        emit 3 0
+        br_bit1 15 top
+o0:
+nb_59:
+        pop
+        br_bit0 15 got_60
+        br_bit1 14 abort0
+        br_bit1 15 o0
+got_60:
+o1:
+nb_57:
+        pop
+        br_bit0 15 got_58
+        br_bit1 14 abort0
+        br_bit1 15 got_60
+got_58:
+        br_bit0 15 b2_o
+b2_o:
+        br_bit1 4 ext
+        br_bit1 5 rtr_o
+        br_bit1 2 n8_o
+        br_bit1 1 hi_o
+        br_bit1 0 g1_o
+        br_bit0 0 g0_o
+hi_o:
+        br_bit1 0 g3_o
+        br_bit0 0 g2_o
+g0_o:
+nb_49:
+        pop
+        br_bit0 15 got_50
+        br_bit1 14 abort_np_o
+        br_bit1 15 g0_o
+got_50:
+        tx_echo
+        br_bit1 7 got_40
+        br_bit0 7 got_42
+g1_o:
+nb_51:
+        pop
+        br_bit0 15 got_52
+        br_bit1 14 abort_np_o
+        br_bit1 15 g1_o
+got_52:
+        tx_echo
+        br_bit1 7 got_36
+        br_bit0 7 got_38
+g2_o:
+nb_53:
+        pop
+        br_bit0 15 got_54
+        br_bit1 14 abort_np_o
+        br_bit1 15 g2_o
+got_54:
+        tx_echo
+        br_bit1 7 got_32
+        br_bit0 7 got_34
+g3_o:
+nb_55:
+        pop
+        br_bit0 15 got_56
+        br_bit1 14 abort_np_o
+        br_bit1 15 g3_o
+got_56:
+        tx_echo
+        br_bit1 7 got_28
+        br_bit0 7 got_30
+n8_o:
+nb_47:
+        pop
+        br_bit0 15 got_48
+        br_bit1 14 abort_np_o
+        br_bit1 15 n8_o
+got_48:
+        tx_echo
+        br_bit0 15 e9_o
+rtr_o:
+nb_45:
+        pop
+        br_bit0 15 got_46
+        br_bit1 14 abort_np_o
+        br_bit1 15 rtr_o
+got_46:
+        tx_echo
+        br_bit0 15 got_42
+e9_o:
+nb_27:
+        pop
+        br_bit0 15 got_28
+        br_bit1 14 abort_p_o
+        br_bit1 15 e9_o
+got_28:
+e8_o:
+nb_29:
+        pop
+        br_bit0 15 got_30
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_28
+got_30:
+e7_o:
+nb_31:
+        pop
+        br_bit0 15 got_32
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_30
+got_32:
+e6_o:
+nb_33:
+        pop
+        br_bit0 15 got_34
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_32
+got_34:
+e5_o:
+nb_35:
+        pop
+        br_bit0 15 got_36
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_34
+got_36:
+e4_o:
+nb_37:
+        pop
+        br_bit0 15 got_38
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_36
+got_38:
+e3_o:
+nb_39:
+        pop
+        br_bit0 15 got_40
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_38
+got_40:
+e2_o:
+nb_41:
+        pop
+        br_bit0 15 got_42
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_40
+got_42:
+e1_o:
+nb_43:
+        pop
+        br_bit0 15 got_44
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_42
+got_44:
+        pop
+        br_bit0 0 wait_end_o
+        br_bit1 1 wait_end_o
+delim_o:
+        pop
+        br_bit1 13 delim_o
+        br_bit1 2 delim_o
+        emit 1 0
+        pop
+        emit 1 1
+        br_bit1 15 wait_end_o
+abort_np_o:
+        tx_push 0xFF
+        br_bit1 15 done_o
+abort_p_o:
+        br_bit1 15 done_o
+wait_end_o:
+        pop
+        br_bit0 15 wait_end_o
+        br_bit0 14 wait_end_o
+done_o:
+        emit 3 0
+        br_bit1 15 top
+ext:
+        tx_push 0xFF
+nb_25:
+        pop
+        br_bit0 15 got_26
+        br_bit1 14 abort_p_o
+        br_bit1 15 nb_25
+got_26:
+nb_23:
+        pop
+        br_bit0 15 got_24
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_26
+got_24:
+        br_bit1 1 x_rtr
+nb_21:
+        pop
+        br_bit0 15 got_22
+        br_bit1 14 abort_p_o
+        br_bit1 15 nb_21
+got_22:
+        br_bit1 6 x9
+        br_bit1 5 x_hi
+        br_bit1 4 x_01
+        br_bit1 3 got_14
+        br_bit0 3 got_16
+x_01:
+        br_bit1 3 got_10
+        br_bit0 3 got_12
+x_hi:
+        br_bit1 4 x_11
+        br_bit1 3 got_6
+        br_bit0 3 got_8
+x_11:
+        br_bit1 3 got_2
+        br_bit0 3 got_4
+x_rtr:
+nb_19:
+        pop
+        br_bit0 15 got_20
+        br_bit1 14 abort_p_o
+        br_bit1 15 x_rtr
+got_20:
+        br_bit0 15 got_16
+x9:
+nb_1:
+        pop
+        br_bit0 15 got_2
+        br_bit1 14 abort_p_o
+        br_bit1 15 x9
+got_2:
+x8:
+nb_3:
+        pop
+        br_bit0 15 got_4
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_2
+got_4:
+x7:
+nb_5:
+        pop
+        br_bit0 15 got_6
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_4
+got_6:
+x6:
+nb_7:
+        pop
+        br_bit0 15 got_8
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_6
+got_8:
+x5:
+nb_9:
+        pop
+        br_bit0 15 got_10
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_8
+got_10:
+x4:
+nb_11:
+        pop
+        br_bit0 15 got_12
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_10
+got_12:
+x3:
+nb_13:
+        pop
+        br_bit0 15 got_14
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_12
+got_14:
+x2:
+nb_15:
+        pop
+        br_bit0 15 got_16
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_14
+got_16:
+x1:
+nb_17:
+        pop
+        br_bit0 15 got_18
+        br_bit1 14 abort_p_o
+        br_bit1 15 got_16
+got_18:
+        pop
+        br_bit1 14 done_o
+xb1:
+        pop
+        br_bit1 14 done_o
+        br_bit1 13 xb1
+xb2:
+        pop
+        br_bit1 14 done_o
+        br_bit1 13 xb2
+xb3:
+        pop
+        br_bit1 14 done_o
+        br_bit1 13 xb3
+xb4:
+        pop
+        br_bit1 14 done_o
+        br_bit1 13 xb4
+        br_bit0 0 wait_end_o
+        br_bit1 1 wait_end_o
+x_delim:
+        pop
+        br_bit1 14 done_o
+        br_bit1 13 x_delim
+        emit 1 0
+        pop
+        emit 1 1
+        br_bit1 15 wait_end_o
+abort0:
+        tx_push 0xFF
+        br_bit1 15 top

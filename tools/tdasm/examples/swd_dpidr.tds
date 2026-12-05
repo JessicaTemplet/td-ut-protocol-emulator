@@ -1,0 +1,158 @@
+; SWD host: line reset, read the debug port ID register (DPIDR), retry on
+; WAIT, stop on FAULT, then send the 32-bit ID as four UART bytes (115200
+; 8N1, least significant first). Same program as test_tt_um_dual_swd.ml /
+; gen_vectors.ml's Swd module.
+;   uio pins: 0 SWCLK, 1 SWDIO, 2 TX, 3 ERR, 4 PERR
+;
+; Everything the host sends (56 clocks of SWDIO high, idle zeros, the
+; request 0xA5) is bytes uE1 pushes into the transmit pipe; uE0 clocks them
+; out with one loop that ends when the pipe's `more` flag drops after the
+; byte marked last; the 32-bit data phase is counted the same way, with
+; four 0xFF bytes sent open drain to a spare pin (never driven). The data parity is the bit pipe's CRC set to one bit
+; (polynomial 1, init 0, residue 0: even parity). SWCLK half period:
+; `wait_fall 7 8` plus one instruction, about 2.2 MHz.
+
+.prescale 0
+.cfg 0x08 0 0  1 0  0 0  0 0   ; CRC on, width 1, poly 1, init 0, residue 0
+
+.phys
+        emit 2 1           ; TX idles high
+        emit 0 0           ; SWCLK low
+wr:     emit 0 0           ; one host bit per pass
+        emit_tx 1          ; SWDIO changes while SWCLK is low
+        wait_fall 7 8
+        emit 0 1           ; the target samples on this rising edge
+        wait_fall 7 8
+        br_flag 0 wr       ; tx_more: bits left to send
+
+        release 1          ; turnaround: the target drives next
+        emit 0 0
+        wait_fall 7 8
+        emit 0 1
+        wait_fall 7 8
+
+        emit 0 0           ; ACK bit 0
+        wait_fall 7 8
+        shift 1
+        br_low 1 notok     ; not OK: WAIT or FAULT
+        emit 0 1
+        wait_fall 7 8
+        emit 0 0           ; ACK bit 1
+        wait_fall 7 8
+        shift 1
+        emit 0 1
+        wait_fall 7 8
+        emit 0 0           ; ACK bit 2; the ACK goes to uE1
+        wait_fall 7 8
+        shift_push 1
+        emit 0 1
+        wait_fall 7 8
+
+        pipe_ctrl reset    ; data: 32 bits and parity through the bit pipe
+dloop:  emit 0 0           ; one data bit per pass
+        wait_fall 7 8
+        pipe_bit 1
+        emit_tx 6 open_drain; counts the bit: uE1 pushed 4 x 0xFF, so pin 6 is never driven
+        emit 0 1
+        wait_fall 7 8
+        br_flag 0 dloop    ; tx_more: until the 32nd bit
+        emit 0 0           ; parity
+        wait_fall 7 8
+        pipe_bit 1
+        emit 0 1
+        wait_fall 7 8
+        pipe_status        ; parity result to uE1
+        emit 0 0           ; turnaround: the target lets go
+        wait_fall 7 8
+        emit 0 1
+        wait_fall 7 8
+        emit 1 0           ; two idle cycles
+        emit 0 0
+        wait_fall 7 8
+        emit 0 1
+        wait_fall 7 8
+        emit 0 0
+        wait_fall 7 8
+        emit 0 1
+        wait_fall 7 8
+
+uart:   emit 2 0           ; UART start bit
+        wait_fall 7 432
+        emit_tx 2          ; data bit 0
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2          ; data bit 7
+        wait_fall 7 432
+        emit 2 1           ; stop bit
+        wait_fall 7 432
+        br_flag 0 uart     ; more ID bytes
+        halt
+
+notok:  emit 0 1           ; finish the ACK bit 0 cycle
+        wait_fall 7 8
+        emit 0 0           ; ACK bit 1
+        wait_fall 7 8
+        shift 1
+        emit 0 1
+        wait_fall 7 8
+        emit 0 0           ; ACK bit 2; the ACK goes to uE1
+        wait_fall 7 8
+        shift_push 1
+        emit 0 1
+        wait_fall 7 8
+        emit 0 0           ; turnaround
+        wait_fall 7 8
+        emit 0 1
+        wait_fall 7 8
+        br_noflag 7 wr     ; send what uE1 pushes next (a retry), or stall
+
+.protocol
+        emit 3 0           ; ERR low
+        emit 4 0           ; PERR low
+        tx_push 0xFF       ; line reset: 56 clocks of SWDIO high
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0x00       ; idle
+        tx_push 0xA5 last  ; read DPIDR
+ack:    pop                ; ACK bits 0, 1, 2 are word bits 2, 1, 0
+        br_bit0 2 not_ok
+        br_bit1 1 fail     ; OK is 001: anything else fails
+        br_bit1 0 fail
+        tx_push 0xFF       ; OK: count the 32 data bits for uE0's loop
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF last
+        pop                ; DPIDR byte 0
+        tx_echo            ; to UART
+        pop                ; DPIDR byte 1
+        tx_echo            ; to UART
+        pop                ; DPIDR byte 2
+        tx_echo            ; to UART
+        pop                ; DPIDR byte 3
+        tx_echo last       ; to UART
+        pop                ; status word
+        br_bit1 0 park     ; crc_ok: parity good
+        emit 4 1           ; parity error
+park:   pop                ; nothing more arrives
+not_ok: br_bit0 1 fail     ; WAIT is 010
+        br_bit1 0 fail
+        tx_push 0x00       ; idle, then the request again
+        tx_push 0xA5 last
+        br_bit1 1 ack      ; bit 1 is still set: read the next ACK
+fail:   emit 3 1           ; FAULT or no response
+        pop

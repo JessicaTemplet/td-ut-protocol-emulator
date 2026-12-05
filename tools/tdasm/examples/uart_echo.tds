@@ -1,0 +1,133 @@
+; UART 8N1 echo at 115200 baud (50 MHz clock). Same program as
+; test_tt_um_dual_uart.ml (gen_vectors.ml's Uart module).
+;   uio pins: 0 RX, 1 TX, 2 FERR (sticky framing error)
+;
+; Nothing here is UART hardware: the waits time the bits, the bit pipe
+; on its all-zero default profile is a plain LSB-first byte assembler,
+; and the transmit pipe on the same profile is a plain LSB-first shifter.
+; A "wait N; one-cycle instruction" step lasts N + 2 cycles, so
+; `wait_fall 7 432` makes a 434-cycle bit (50e6 / 115200 = 434.03).
+;
+; Half duplex: the echo goes out before the next frame is heard, so a
+; host must wait for each echo. Only uE0 has a timer, so one engine
+; cannot time both directions at once. Bytes sent during an echo are
+; lost, but the program always recovers: at power-up and after a framing
+; error it waits for RX to be idle for 8 bit times (the gate) before it
+; takes a falling edge as a start bit.
+
+.prescale 0
+
+.phys
+        emit 2 0           ; FERR low
+        emit 1 1           ; TX idles high
+
+; gate: RX must read high at 16 samples half a bit apart. Inside a frame
+; the line is never high that long and then falls, so after the gate
+; the next falling edge is a real start bit.
+gate:   wait_fall 7 215    ; 217 cycles: half a bit
+        br_low 0 gate      ; low: start the gate again
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+        wait_fall 7 215
+        br_low 0 gate
+
+loop:   pipe_ctrl reset    ; byte assembly starts clean
+        wait_fall 0        ; start bit edge on RX
+        wait_fall 7 213    ; to the middle of the start bit
+        br_high 0 loop     ; high again: a glitch, not a start bit
+
+        wait_fall 7 432    ; data bit 0
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 1
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 2
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 3
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 4
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 5
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 6
+        pipe_bit 0
+        wait_fall 7 432    ; data bit 7: the pipe hands the byte to uE1
+        pipe_bit 0
+
+        wait_fall 7 432    ; middle of the stop bit
+        br_high 0 send
+        emit 2 1           ; stop bit low: framing error
+
+        emit 1 0           ; start bit  (framing error: echo, then resync)
+        wait_fall 7 432
+        emit_tx 1          ; data bit 0, from the byte uE1 pushed
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit 1 1           ; stop bit
+        wait_fall 7 432
+        br_noflag 7 gate   ; back through the gate
+
+send:   emit 1 0           ; start bit
+        wait_fall 7 432
+        emit_tx 1          ; data bit 0, from the byte uE1 pushed
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit_tx 1
+        wait_fall 7 432
+        emit 1 1           ; stop bit
+        wait_fall 7 432
+        br_noflag 7 loop   ; flag 7 is always 0: an unconditional jump
+
+.protocol                  ; uE1: send back every byte received
+top:    pop
+        tx_echo
+        br_bit0 15 top     ; received bytes have bit 15 clear

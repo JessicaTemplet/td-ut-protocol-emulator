@@ -1,0 +1,85 @@
+; PS/2 keyboard to UART bridge (115200 8N1 at 50 MHz). Same program as
+; test_tt_um_dual_ps2.ml (gen_vectors.ml's Ps2 module).
+;   uio pins: 0 CLK, 1 DATA (open drain, pulled up), 2 TX, 3 PERR
+;
+; The keyboard clocks each frame: start, 8 data bits LSB first, odd
+; parity, stop. Parity is the bit pipe's CRC set to one bit (polynomial
+; 1, init 0, residue 1), so it costs no instructions. After the stop
+; bit the chip holds CLK low, PS/2's host inhibit, so the keyboard keeps
+; its next byte while this one goes out as UART. At start-up it holds
+; CLK low for 100 us too: a keyboard that was part way through a frame
+; at `go` abandons it and sends that byte again, so no frame is read from
+; the middle. The glitch filter (15 cycles, 300 ns) keeps noise on a long
+; keyboard cable from counting as a clock edge.
+
+.prescale 0
+.cfg 0x08 0xF0 0  1 0  0 0  1 0   ; CRC on, glitch filter 15, width 1, poly 1, init 0, residue 1
+
+.phys
+        release 1          ; DATA released (never driven)
+        emit 2 1           ; TX idles high
+        emit 0 0           ; start-up inhibit: CLK low for 5 x 1002 cycles
+        wait_fall 7 1000
+        wait_fall 7 1000
+        wait_fall 7 1000
+        wait_fall 7 1000
+        wait_fall 7 1000
+        release 0          ; CLK released: the keyboard may send
+loop:   pipe_ctrl reset    ; byte and parity start clean
+        wait_fall 0        ; start bit
+        br_high 1 loop     ; DATA high: not a start bit
+
+        wait_fall 0        ; data bit 0
+        pipe_bit 1
+        wait_fall 0        ; data bit 1
+        pipe_bit 1
+        wait_fall 0        ; data bit 2
+        pipe_bit 1
+        wait_fall 0        ; data bit 3
+        pipe_bit 1
+        wait_fall 0        ; data bit 4
+        pipe_bit 1
+        wait_fall 0        ; data bit 5
+        pipe_bit 1
+        wait_fall 0        ; data bit 6
+        pipe_bit 1
+        wait_fall 0        ; data bit 7: the byte goes to uE1
+        pipe_bit 1
+        wait_fall 0        ; parity: into the 1-bit CRC
+        pipe_bit 1
+        wait_fall 0        ; stop bit
+        emit 0 0           ; inhibit: hold CLK low
+        pipe_status        ; parity result to uE1
+
+        emit 2 0           ; UART start bit
+        wait_fall 7 432
+        emit_tx 2          ; data bit 0, from the byte uE1 pushed
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2
+        wait_fall 7 432
+        emit_tx 2          ; data bit 7
+        wait_fall 7 432
+        emit 2 1           ; stop bit
+        wait_fall 7 432
+        release 0          ; end the inhibit
+        br_noflag 7 loop   ; flag 7 is always 0: an unconditional jump
+
+.protocol
+        emit 3 0           ; PERR low
+top:    pop                ; the data byte
+        br_bit1 15 top     ; a status word here: resync
+        tx_echo            ; forward it
+        pop                ; the status word
+        br_bit1 0 top      ; crc_ok: parity good
+        emit 3 1           ; parity error (sticky)
+        br_bit1 15 top     ; status words have bit 15 set

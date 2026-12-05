@@ -208,3 +208,33 @@
  (name test_tt_um_dual_shadow)
  (modules test_tt_um_dual_shadow)
  (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_uart)
+ (modules test_tt_um_dual_uart)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_ps2)
+ (modules test_tt_um_dual_ps2)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_swd)
+ (modules test_tt_um_dual_swd)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_spi_target)
+ (modules test_tt_um_dual_spi_target)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_i2c_target)
+ (modules test_tt_um_dual_i2c_target)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_can)
+ (modules test_tt_um_dual_can)
+ (libraries hardcaml tt_core))

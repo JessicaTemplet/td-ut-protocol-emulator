@@ -74,8 +74,11 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
   and CRC16 data in one run.
 - Done since (not yet hardened): per-edge resync for a real 1.5%-tolerant USB link (bit-clock recovery).
 - Done since (not yet hardened): Manchester decoding and 10 Mbit Ethernet receive.
-- Not built: windowed interval validation (the glitch filter's second stage), CAN as a full program through the pins,
-  and Ethernet transmit.
+- Done since (programs only, nothing to re-harden): UART echo, a PS/2 keyboard to UART bridge, and an SWD host
+  reading DPIDR. See Build log section 18.
+- Done since (programs only, nothing to re-harden): the chip as an SPI target, an I2C target and a CAN node. See
+  Build log section 18.
+- Not built: windowed interval validation (the glitch filter's second stage) and Ethernet transmit.
 
 Sequencing: A first so a valid entry exists; then C (it is the novelty claim, and the gate budget has room for it);
 B items as time allows. Each step in B and C ends with the full loop: regression, harden, precheck, gate-level bench.
@@ -603,7 +606,131 @@ Shadow trace goes from 4 records to 64.
 - Gate level: the cocotb bench on the hardened 8x4 netlist (`tt_submission/tt_um_dual.v`, all six SRAM macros on the
   vendor model) passes 10 of 10, `shadow_deep_trace` included (`scripts/run_gl_test.sh gates`, about 9 minutes).
 
-## 18. Practical notes
+## 18. Protocols the chip was not designed for: UART, PS/2, SWD, SPI and I2C targets, CAN
+
+Programs only: no RTL change, so `src/tt_um_dual.v` and the hardened layout are unchanged. Each protocol has a pin-level
+Cyclesim suite against an independent device model in the bench, a cocotb test on the shipped Verilog, vectors in
+`gl_test/`, and a `tdasm` example that assembles to exactly those vectors.
+
+- **UART 8N1 echo at 115200** (`test_tt_um_dual_uart`, `uart_echo.tds`; µE0 99 words, µE1 3). Timed waits, the bit
+  pipe and the transmit pipe on the all-zero default profile (no config bytes), µE1 relaying with `TX_ECHO`. A
+  "WAIT n; one single-cycle instruction" step lasts n + 2 cycles, so `WAIT 432` gives a 434-cycle bit. Measured: every
+  echoed edge within one clock of the 434.03-cycle grid; sender tolerance -5.50% to +5.25% in 0.25% steps (the limit
+  for a centred sample point is about 5.5%); a 150-cycle glitch rejected; a low stop bit raises FERR.
+  - Idle gate: at power-up and after a framing error, RX must read high at 16 samples half a bit apart (8 bit times)
+    before a falling edge counts as a start bit. Without it, a line that is low at `go` (nothing driving it yet) or a
+    host already mid-stream gives a wrong byte that looks valid. With it, RX low at `go` then frames straight away
+    drops at most the first and misreads none. Costs 32 words.
+  - Half duplex, a limit of the chip and not fixable in a program: µE1 has no timer, so only µE0 can time bits, and it
+    cannot receive while it sends. A host that sends back to back loses every other byte (checked: every byte that
+    does come back has the right value, and the next byte after a pause echoes). Hosts that wait for each echo, the
+    usual way to drive an echo or command interface, see no loss.
+- **PS/2 keyboard to UART bridge** (`test_tt_um_dual_ps2`, `ps2_uart.tds`; 55 and 8 words, 9 config bytes). Odd parity
+  is the bit pipe's CRC at width 1 (polynomial 1, residue 1). After each stop bit µE0 holds CLK low (PS/2's host
+  inhibit) while the byte goes out as UART. First version of the bench: the bridge passed with the inhibit removed,
+  because a 12.5 kHz keyboard leaves about 6,500 cycles between a stop bit and the next start bit, more than a UART byte
+  (4,342). The bench keyboard now runs at the fast end of the PS/2 timing (16.7 kHz, 5 us start-bit setup, 50 us
+  idle), where the gap is about 4,250 cycles, and the suite runs the same program without the inhibit as a control: it
+  garbles the stream (`1c f8 87 6b b0 80` for `1c f0 1c 5a 00 ff 80`).
+  - Start-up inhibit: CLK held low for 100 us after `go`. The keyboard model abandons a frame when the host pulls CLK
+    low before its 11th falling edge and sends that byte again, as a real keyboard does. Started part way through a
+    frame, the bridge forwards `29 1c f0` with one frame abandoned; without the start-up inhibit it reads the tail of
+    the frame as a byte (`11 1c f0`).
+  - Glitch filter at 15 cycles (300 ns; real PS/2 edges are microseconds apart), so noise on a long keyboard cable
+    cannot make a clock edge. With a 200 ns low spike in every CLK high phase the stream is exact; without the filter
+    the same spikes make every frame fail and the keyboard resends forever.
+- **SWD host reading DPIDR** (`test_tt_um_dual_swd`, `swd_dpidr.tds`; 95 and 38 words, 9 config bytes). µE1 pushes
+  the line reset, idle and request bytes; µE0 clocks them out with one loop on the transmit pipe's `more` flag. µE0
+  hands the three ACK bits to µE1, which reads on for OK, pushes the request again for WAIT (µE0's send loop stalls
+  until it arrives) and raises ERR otherwise. Data parity is even parity as a 1-bit CRC. The 32-bit data phase is one
+  loop too: after OK µE1 pushes four 0xFF bytes, and each pass sends one of their bits open drain to a spare pin, so
+  nothing is driven and `more` drops after exactly 32 passes. The first version unrolled it (248 words for µE0), which
+  left little room for a second program in the same load. Checked: OK, WAIT twice then OK (three requests), FAULT,
+  bad data parity, the spare pin never driven; in every run the host changes SWDIO only while SWCLK is low and never
+  drives it together with the target.
+- **SPI target, mode 0** (`test_tt_um_dual_spi_target`, `spi_target.tds`; 58 and 22 words, 25 config bytes with the
+  loopback mask). Every earlier program makes the chip the master; here an external master clocks it. µE0 follows SCK
+  by polling pin levels with CS checked on every bit, shifts MOSI in and sends MISO from the transmit pipe on each
+  falling edge. µE1 decides each reply byte as the byte before it arrives: 0x9F returns the ID 7D 10 2A, anything else
+  is echoed one byte later. A status word from µE0 ends each transaction. Checked: ID read, echo, transactions cut
+  short between bytes and mid-byte, CS glitches, a transaction already running at `go` (skipped, the next one
+  answers), a 6-cycle CS gap, MISO released within 8 cycles of CS high and driven at every rising edge while CS is low.
+  - Measured limit: SCK up to 4.17 MHz (half period 6 cycles at 50 MHz); the suite also runs half period 5 and checks
+    that it fails, so the stated limit is measured. The first version managed 2.78 MHz. Echo alone kept up to 4.17
+    MHz, so the limit was µE1 recognising 0x9F (pop, eight bit tests, push) before the first ID bit was due, not µE0's
+    polling. Now µE0 hands µE1 each byte twice, after 7 bits and after 8, and µE1 tests bits 7..1 while the 8th bit is
+    still being clocked. With the whole byte in, only bit 0 is left to test (12 more µE1 words). CS rising after
+    exactly 7 bits is checked too.
+  - CS rising while SCK is still high, after a byte's 8th rising edge, leaves one reply queued. µE0 drains it into
+    pin 7, looped back inside the chip so its pad is never driven. Control without the drain: the next transaction's
+    MISO is shifted by a byte (`ff 12 | 34 ff 7d 10`).
+- **I2C target: a 6-bit I/O expander at 0x20** (`test_tt_um_dual_i2c_target`, `i2c_target.tds`; 151 and 46 words, 1
+  config byte). PCF8574-style quasi-bidirectional pins: a written 0 drives the pin low, a 1 releases it, a read returns
+  the levels. µE0 finds START, follows the master's SCL and, on the first bit of each written byte, polls both lines
+  so a STOP or repeated START is seen there. Every ACK is decided by µE1: after the 8th bit µE0 holds SCL low and sends
+  the ACK bit open drain from the transmit pipe, where µE1 pushes 0x00 or 0xFF. The pipe stalls until µE1 pushes, so
+  I2C clock stretching costs nothing extra.
+  - At 100 kHz, 400 kHz and 1 MHz µE1 decides within the master's low phase and the chip never stretches SCL. Against
+    a 3 MHz master (out of spec) it stretches 238 cycles in all and every transfer is right; control without the
+    stretch: wrong answers.
+  - Another address is NACKed and SDA is never driven during that transaction. Also checked: a 3-byte write, a write
+    then a repeated START and a 2-byte read, and a STOP right after the address.
+  - A master that breaks the rule "NACK the last byte you read" and ACKs it, then sends STOP or a repeated START: µE0
+    polls SDA during the next byte's first clock, as on a written byte, so with that bit a 1 (SDA released) the STOP
+    or START is seen and the bus is free. With that bit a 0 the chip holds SDA low and no STOP can happen, as on any
+    I2C target; the usual nine-clock bus recovery reaches the ACK slot, where the chip lets go. All three are checked
+    at every speed, and a control run without the poll shows the next transactions going wrong. (15 words.)
+- **CAN node, 500 kbit/s** (`test_tt_um_dual_can`, `can_node.tds`; 156 and 333 words, 25 config bytes). Classic CAN,
+  standard (11-bit) and extended (29-bit) frames, through a transceiver on RX and TX. The bit-clock recovery
+  (100-cycle period) starts at the start-of-frame edge; the receive pipe destuffs (either polarity) and runs CRC-15
+  over every bit. µE0 pushes one word at the end of every bit and ends the frame at seven recessive bits; µE1 reads
+  the ID and DLC, counts the data bytes, checks the CRC at its position, and drives TX dominant itself for the ACK
+  slot, timed by counting µE0's words.
+  - Alignment: a frame's bits up to the end of its CRC are 34 + 8n, so the CRC would end mid-byte, where µE1 cannot
+    see it. Before each frame µE0 feeds six bits of its own (101011, through a looped pin) into the pipe, and the
+    profile's CRC seed (0x5600, found by running the CRC backwards) makes those six bits bring the register to exactly
+    0, CAN's own start value. The CRC is unchanged and now ends on a byte boundary. Control without the six bits: no
+    frame is ACKed.
+  - µE1 has no data register, so it parks the received byte that holds data bits 7..4 in the transmit FIFO and raises a looped COMMIT
+    pin only if the ID matched and the CRC passed; at the end of the frame µE0 replays the byte onto uio 7..4 or drops
+    it. A corrupted frame never reaches the outputs.
+  - Extended frames: the alignment bits suit standard frames only (they go in before the frame's type is known), and
+    an extended frame's CRC ends four bits after a byte boundary (6 + 54 + 8n). µE1 counts those four frame bits on
+    µE0's words and checks the CRC on the fourth, but a stuff bit can fall among them and the pipe's words do not show
+    it. So µE0 follows the run of equal bits on the line itself (CAN's stuffing rule: one state per run length and
+    level, 40 words more), and for a stuff bit it pushes a mark instead of a status word: a capture record on pin 5,
+    bits 15..13 = 101, which µE1 tells from a status word by bit 13 and from µE0's end marker (111) by bit 14. Still
+    one word per bit, so the ACK timing is unchanged. The extended path in µE1 (about 90 words) is shared by every
+    extended frame: checked and ACKed, never applied to the outputs, not even one whose 11-bit base is 0x123.
+    Control: without the marks (a status word for stuff bits too) the five random extended frames with a stuff bit
+    among the CRC's last four bits are not ACKed.
+  - First version: extended frames were ignored and not ACKed (harmless while another node ACKs them, but not a
+    complete receiver).
+  - Checked: every DLC 0..8, other IDs, remote frames (including DLC 4), back to back frames, error frames cutting a
+    standard and an extended frame, extended frames with every DLC, remote ones and corrupted ones (ID, DLC, data and
+    CRC bits), senders at -0.5% and +0.5% with 3 cycles of jitter, and 160 random frames (41 extended, 23 corrupted, 3
+    ending in a stuff bit after the CRC, 5 extended with a stuff bit among the CRC's last four bits): exactly the good
+    ones ACKed, TX dominant only in ACK slots.
+  - Error handling: the node behaves as a permanently error-passive receiver. Such a node may only send passive
+    (recessive) error flags, which leave the bus unchanged, so not acknowledging a bad frame is what the bus sees from
+    it. An error-active node must keep the standard's transmit and receive error counters so that a faulty node
+    cannot jam the bus; µE1 has no registers to keep them in, so the program does not go error active.
+- Found along the way, none in the chip:
+  - The first cocotb UART run echoed `d5` for `55`. Reproduced exactly in Cyclesim by removing that bench's idle lead:
+    loading leaves `uio_in` at 0, so a frame sent with no idle-high time first has no start edge to find. That is a
+    real-use problem too (a line not yet driven at `go`), which is what the idle gate above fixes.
+  - The SWD target model went straight back to idle after its response and took the pulled-up line in the
+    turnaround cycle for a start bit, so a WAIT retry failed. It now skips the turnaround cycle, as a CMSIS-DAP-style
+    host clocks it.
+  - `tdasm` refuses a label name used in both engines (`notok`), although a label can only be branched to from its
+    own engine. The SWD example names µE1's `not_ok`.
+- Mutations, run by hand (not in `run_tx_mutation_test.sh`): UART with `WAIT 430` (edges off the grid) and with the
+  half-bit wait at 60 (glitch accepted, tolerance -9.5% to +1.5%); SWD with the request's parity bit cleared, and with
+  µE1 treating WAIT as an error, and with the data counter one byte short. Each fails its suite.
+- `test/gen_vectors.ml` holds verbatim copies of the six programs (each test exe is self-contained);
+  `scripts/check_vector_copies.sh`, run by the regression, fails if a copy no longer matches its test.
+
+## 19. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.
