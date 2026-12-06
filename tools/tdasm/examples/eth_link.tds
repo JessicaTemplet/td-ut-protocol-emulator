@@ -1,0 +1,258 @@
+; A 10BASE-T link at 50 MHz: frames on request, link pulses while idle.
+; A port with nothing to send still sends a link pulse (one positive pulse,
+; about 100 ns) every 16 ms +-8 ms, counted from the last pulse or from the
+; end of the last frame, or the link partner reports the link down. The
+; pulses come from the program: emits and timed waits.
+; Same program and profile as test_tt_um_dual_eth_link.ml (gen_vectors.ml's
+; EthLink module).
+;   uio pins: 0 TX+, 1 TX- (to an off-chip line driver and transformer),
+;   5 SEND (in: the host asks for a frame), 3 SENT (out: the frame is out,
+;   drop SEND), 4 UNDERRUN (uE1 fell behind and the frame was cut short)
+; Timer: prescale 255, so a tick is 256 clocks (5.12 us); 16 slots of 195
+; ticks make the 16 ms. Loop A checks for SEND after each slot, so a frame
+; waits at most about 1 ms. After a frame, loop B (the same timing) waits
+; for SEND to drop and hands back to A at the same slot, so the pulses go
+; on however long the host holds SEND.
+
+.prescale 255
+
+; Profile 0 (transmit), the same as eth_tx.tds
+.cfg 0xD8           ; CRC on, reflected, width bit 4 (32 bits), sent complemented; LSB first
+.cfg 0x00           ; no stuffing, glitch filter off
+.cfg 0x8F           ; CRC width 32; the CRC starts after 8 bytes (preamble + SFD)
+.cfg 0x20 0x83      ; polynomial 0xEDB88320, low half
+.cfg 0xFF 0xFF      ; init 0xFFFFFFFF, low half
+.cfg 0xE3 0x20      ; residue (receive only), low half
+.cfg 0xB8 0xED      ; polynomial, high half
+.cfg 0xFF 0xFF      ; init, high half
+.cfg 0xBB 0xDE      ; residue, high half
+.cfg 0x00           ; glitch-filter interval check off
+.cfg 0x00           ; no clock recovery (receive only)
+.cfg 0x00 0x05 0x00 ; bit period: 5 clocks
+.cfg 0x00 0x00 0x00 0x00
+
+.phys
+        release 6                   ; (a timed wait cannot be the first instruction)
+        emit 1 0
+        emit 0 0                    ; idle: TX+ and TX- low, zero differential
+nlp_a:  emit 0 1                    ; link pulse: TX+ high for 5 clocks (100 ns)
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 0 0
+a0:     wait_fall 7 195  ; loop A: 16 x 195 ticks = 16 ms, SEND checked after each slot
+        br_high 5 send
+a1:     wait_fall 7 195
+        br_high 5 send
+a2:     wait_fall 7 195
+        br_high 5 send
+a3:     wait_fall 7 195
+        br_high 5 send
+a4:     wait_fall 7 195
+        br_high 5 send
+a5:     wait_fall 7 195
+        br_high 5 send
+a6:     wait_fall 7 195
+        br_high 5 send
+a7:     wait_fall 7 195
+        br_high 5 send
+a8:     wait_fall 7 195
+        br_high 5 send
+a9:     wait_fall 7 195
+        br_high 5 send
+a10:    wait_fall 7 195
+        br_high 5 send
+a11:    wait_fall 7 195
+        br_high 5 send
+a12:    wait_fall 7 195
+        br_high 5 send
+a13:    wait_fall 7 195
+        br_high 5 send
+a14:    wait_fall 7 195
+        br_high 5 send
+a15:    wait_fall 7 195
+        br_high 5 send
+a16:    br_flag tx_more nlp_a       ; `more` does not change while nothing
+        br_noflag tx_more nlp_a     ; is sent, so one of these two branches
+send:   pipe_ctrl tx_reset
+        emit_tx 0 diff run          ; the frame and its CRC, then the line high
+        br_noflag tx_underrun ok
+        emit 4 1                    ; UNDERRUN
+ok:     emit 1 0                    ; hold TP_IDL (the line high) for 300 ns
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 0 0                    ; back to idle
+        emit 3 1                    ; SENT
+        br_flag tx_more b0          ; the 16 ms count starts at TP_IDL
+        br_noflag tx_more b0
+nlp_b:  emit 0 1                    ; link pulse: TX+ high for 5 clocks (100 ns)
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 1 0
+        emit 0 0
+b0:     wait_fall 7 195  ; loop B: the same timing, waiting for SEND to drop
+        br_low 5 drop0
+b1:     wait_fall 7 195
+        br_low 5 drop1
+b2:     wait_fall 7 195
+        br_low 5 drop2
+b3:     wait_fall 7 195
+        br_low 5 drop3
+b4:     wait_fall 7 195
+        br_low 5 drop4
+b5:     wait_fall 7 195
+        br_low 5 drop5
+b6:     wait_fall 7 195
+        br_low 5 drop6
+b7:     wait_fall 7 195
+        br_low 5 drop7
+b8:     wait_fall 7 195
+        br_low 5 drop8
+b9:     wait_fall 7 195
+        br_low 5 drop9
+b10:    wait_fall 7 195
+        br_low 5 drop10
+b11:    wait_fall 7 195
+        br_low 5 drop11
+b12:    wait_fall 7 195
+        br_low 5 drop12
+b13:    wait_fall 7 195
+        br_low 5 drop13
+b14:    wait_fall 7 195
+        br_low 5 drop14
+b15:    wait_fall 7 195
+        br_low 5 drop15
+        br_flag tx_more nlp_b
+        br_noflag tx_more nlp_b
+drop0:  emit 3 0  ; SEND is low: SENT down, carry on in loop A after slot 0
+        br_flag tx_more a1
+        br_noflag tx_more a1
+drop1:  emit 3 0
+        br_flag tx_more a2
+        br_noflag tx_more a2
+drop2:  emit 3 0
+        br_flag tx_more a3
+        br_noflag tx_more a3
+drop3:  emit 3 0
+        br_flag tx_more a4
+        br_noflag tx_more a4
+drop4:  emit 3 0
+        br_flag tx_more a5
+        br_noflag tx_more a5
+drop5:  emit 3 0
+        br_flag tx_more a6
+        br_noflag tx_more a6
+drop6:  emit 3 0
+        br_flag tx_more a7
+        br_noflag tx_more a7
+drop7:  emit 3 0
+        br_flag tx_more a8
+        br_noflag tx_more a8
+drop8:  emit 3 0
+        br_flag tx_more a9
+        br_noflag tx_more a9
+drop9:  emit 3 0
+        br_flag tx_more a10
+        br_noflag tx_more a10
+drop10: emit 3 0
+        br_flag tx_more a11
+        br_noflag tx_more a11
+drop11: emit 3 0
+        br_flag tx_more a12
+        br_noflag tx_more a12
+drop12: emit 3 0
+        br_flag tx_more a13
+        br_noflag tx_more a13
+drop13: emit 3 0
+        br_flag tx_more a14
+        br_noflag tx_more a14
+drop14: emit 3 0
+        br_flag tx_more a15
+        br_noflag tx_more a15
+drop15: emit 3 0
+        br_flag tx_more a16
+        br_noflag tx_more a16
+
+.protocol
+wait:   br_low 5 wait               ; SEND
+        tx_push 0x55  ; preamble
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0xD5  ; start-of-frame delimiter
+        tx_push 0xFF  ; frame: destination, source, type, payload
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0x02
+        tx_push 0x00
+        tx_push 0x5E
+        tx_push 0x10
+        tx_push 0x00
+        tx_push 0x01
+        tx_push 0x08
+        tx_push 0x00
+        tx_push 0x00
+        tx_push 0x25
+        tx_push 0x4A
+        tx_push 0x6F
+        tx_push 0x94
+        tx_push 0xB9
+        tx_push 0xDE
+        tx_push 0x03
+        tx_push 0x28
+        tx_push 0x4D
+        tx_push 0x72
+        tx_push 0x97
+        tx_push 0xBC
+        tx_push 0xE1
+        tx_push 0x06
+        tx_push 0x2B
+        tx_push 0x50
+        tx_push 0x75
+        tx_push 0x9A
+        tx_push 0xBF
+        tx_push 0xE4
+        tx_push 0x09
+        tx_push 0x2E
+        tx_push 0x53
+        tx_push 0x78
+        tx_push 0x9D
+        tx_push 0xC2
+        tx_push 0xE7
+        tx_push 0x0C
+        tx_push 0x31
+        tx_push 0x56
+        tx_push 0x7B
+        tx_push 0xA0
+        tx_push 0xC5
+        tx_push 0xEA
+        tx_push 0x0F
+        tx_push 0x34
+        tx_push 0x59
+        tx_push 0x7E
+        tx_push 0xA3
+        tx_push 0xC8
+        tx_push 0xED
+        tx_push 0x12
+        tx_push 0x37
+        tx_push 0x5C
+        tx_push 0x81 last
+done:   br_high 5 done              ; until SEND drops
+        br_bit0 15 wait             ; nothing is popped, so bit 15 stays 0: always taken

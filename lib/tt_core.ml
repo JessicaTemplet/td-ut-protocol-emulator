@@ -323,16 +323,25 @@ let tt_um_dual_generic ~dual_create (inputs : Signal.t I.t) =
       (concat_msb [ dual_out.Dual.O.trace0_pending; dual_out.Dual.O.trace0_count ])
   in
   let trace_byte = mux2 (select ui 1 1) status head_byte in
+  (* µE0's Manchester output is ddr_p ^ ddr_n on two clock edges. Its
+     falling-edge register gets half a clock to reach the pad, so it is
+     XORed in last, after every mux below (`ddr_on` says which pins carry
+     it, from rising-edge logic only); the muxes see only the rising-edge
+     part. Same levels as muxing the whole pin, shorter half-cycle path. *)
   let combine_bit i =
     let p_oe = select dual_out.Dual.O.protocol_pins_oe i i in
     let p_out = select dual_out.Dual.O.protocol_pins_out i i in
     let e_oe = select dual_out.Dual.O.phys_pins_oe i i in
-    let e_out = select dual_out.Dual.O.phys_pins_out i i in
-    (p_oe |: e_oe, mux2 p_oe p_out e_out)
+    let e_base = select dual_out.Dual.O.phys_pins_base i i in
+    let e_ddr = select dual_out.Dual.O.phys_ddr_mask i i in
+    (p_oe |: e_oe, mux2 p_oe p_out e_base, (~:p_oe) &: e_ddr)
   in
   let bits = List.init 8 (fun i -> combine_bit (7 - i)) in
-  let combined_oe = concat_msb (List.map fst bits) in
-  let combined_out = concat_msb (List.map snd bits) in
+  let combined_oe = concat_msb (List.map (fun (oe, _, _) -> oe) bits) in
+  let combined_base = concat_msb (List.map (fun (_, b, _) -> b) bits) in
+  let ddr_on = concat_msb (List.map (fun (_, _, m) -> m) bits) in
+  let ddr_n = repeat dual_out.Dual.O.phys_ddr_n 8 in
+  let combined_out = combined_base ^: (ddr_on &: ddr_n) in
   (* Internal loopback (profile_table.ml's loopback mask): on a masked pin
      the engines read the chip's own output instead of the pad, and the pad
      is not driven, so a self-test needs nothing attached and cannot fight
@@ -342,10 +351,11 @@ let tt_um_dual_generic ~dual_create (inputs : Signal.t I.t) =
   let mask = dual_out.Dual.O.loopback in
   let own_level = combined_out |: (~:combined_oe) in
   looped_pins <== ((inputs.uio_in &: (~:mask)) |: (own_level &: mask));
+  let run = loader_out.Dual_loader.O.run in
   { O.uo_out =
-      mux2 loader_out.Dual_loader.O.run (mux2 view trace_byte combined_out)
-        loader_out.Dual_loader.O.checksum
-  ; uio_out = mux2 loader_out.Dual_loader.O.run combined_out (zero 8)
+      mux2 run (mux2 view trace_byte combined_base) loader_out.Dual_loader.O.checksum
+      ^: (ddr_on &: repeat (run &: (~:view)) 8 &: ddr_n)
+  ; uio_out = (mux2 run combined_base (zero 8)) ^: (ddr_on &: repeat run 8 &: ddr_n)
   ; uio_oe = mux2 loader_out.Dual_loader.O.run (combined_oe &: (~:mask)) (zero 8)
   }
 
@@ -375,5 +385,6 @@ module Txpipe = Txpipe
 module Clock_recovery = Clock_recovery
 module Profile_table = Profile_table
 module Glitch_filter = Glitch_filter
+module Manchester_tx = Manchester_tx
 module Halt_guard = Halt_guard
 module Shadow = Shadow

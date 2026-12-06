@@ -25,7 +25,7 @@ eval "$(opam env --switch=hardcaml-env)"
 WORK=$(mktemp -d "$HOME/.tx-mutation.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-TESTS="test_txpipe test_dual_tx test_usb_transaction test_clock_recovery test_usb_rx_recovery test_link_health test_ethernet test_dual test_halt_guard test_tt_um_dual_selftest test_profile_switch test_shadow test_tt_um_dual_shadow"
+TESTS="test_glitch_filter test_tt_um_dual_eth_tx test_txpipe test_dual_tx test_usb_transaction test_clock_recovery test_usb_rx_recovery test_link_health test_ethernet test_dual test_halt_guard test_tt_um_dual_selftest test_profile_switch test_shadow test_tt_um_dual_shadow"
 
 # name # file # text to find (must occur exactly once) # replacement
 MUTATIONS=(
@@ -80,12 +80,26 @@ MUTATIONS=(
   "trace store: readout shows drain traffic (write-through byte)#lib/trace_store.ml#mux2 read_last dout cur#dout"
   "trace store: an empty store shows stale SRAM bytes#lib/trace_store.ml#let head_byte = held &: repeat (count <>:. 0) 8 in#let head_byte = held in"
   "trace store: a pop on an empty store is not ignored#lib/trace_store.ml#let do_pop = pop &: (count <>:. 0) in#let do_pop = pop in"
+  "glitch filter: interval check ignored#lib/glitch_filter.ml#let gap_ok = gap >=: i.min_gap in#let gap_ok = vdd in"
+  "glitch filter: interval not restarted by a change#lib/glitch_filter.ml#(mux2 accept (of_int ~width:8 1)#(mux2 gnd (of_int ~width:8 1)"
+  "glitch filter: interval one clock long (counts from 0)#lib/glitch_filter.ml#(mux2 accept (of_int ~width:8 1)#(mux2 accept (zero 8)"
+  "glitch filter: bypass ignores the interval setting#lib/glitch_filter.ml#let bypass = (i.n ==:. 0) &&: (i.min_gap ==:. 0) in#let bypass = i.n ==:. 0 in"
+  "Manchester TX: polarity inverted (a 1 goes high to low)#lib/manchester_tx.ml#let level j bit = mux2 (j <: p) (~:bit) bit in#let level j bit = mux2 (j <: p) bit (~:bit) in"
+  "Manchester TX: mid-bit edge a half clock late#lib/manchester_tx.ml#let level j bit = mux2 (j <: p) (~:bit) bit in#let level j bit = mux2 (j <=: p) (~:bit) bit in"
+  "Manchester TX: bit cell one clock long#lib/manchester_tx.ml#let boundary = active &&: (h2 >=: sll p 1) in#let boundary = active &&: (h2 >: sll p 1) in"
+  "Manchester TX: CRC never appended#lib/manchester_tx.ml#let crc_append = active &&:#let crc_append = gnd &&:"
+  "Manchester TX: underrun never flagged#lib/manchester_tx.ml#(mux2 underrun_now vdd cur)#cur"
+  "Manchester TX: the instruction does not wait for the frame#lib/engine.ml#       |: (is_tx_run &&: (~:(mtx.Manchester_tx.O.finished)))#"
+  "Manchester TX: the generic emit path overwrites the end of frame (TP_IDL)#lib/engine.ml#let emit_hit = advance &&: is_emit &&: (~:is_tx_run) in#let emit_hit = advance &&: is_emit in"
 )
 
 caught=0
-total=${#MUTATIONS[@]}
+total=0
+# MUT_FILTER=text runs only the mutations whose name contains it
 for m in "${MUTATIONS[@]}"; do
   IFS='#' read -r name file from to <<< "$m"
+  if [ -n "${MUT_FILTER:-}" ] && [[ "$name" != *"$MUT_FILTER"* ]]; then continue; fi
+  total=$((total + 1))
   rm -rf "$WORK/src" && mkdir -p "$WORK/src"
   cp -r lib test dune-project "$WORK/src/"
   if ! python3 - "$WORK/src/$file" "$from" "$to" <<'PY'

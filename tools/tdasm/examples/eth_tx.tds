@@ -1,0 +1,111 @@
+; 10 Mbit Ethernet transmit at 50 MHz (5 clocks a bit). One instruction
+; sends the whole frame: the transmit pipe takes each byte from uE1, runs
+; the CRC-32 over everything after the start-of-frame delimiter and
+; appends it, and the Manchester unit puts every bit on the pin on BOTH
+; clock edges, so the mid-bit edge lands exactly 2.5 clocks in. The frame
+; ends with the line high (10BASE-T's TP_IDL); the program holds it for 3
+; bit times and lets go. Same program and profile as test_tt_um_dual_eth_tx.ml
+; (gen_vectors.ml's EthTx module).
+;   uio pins: 0 TX+, 1 TX- (to an off-chip line driver and transformer),
+;   3 DONE, 4 UNDERRUN (uE1 fell behind and the frame was cut short)
+
+.prescale 0
+
+; Profile 0 (transmit)
+.cfg 0xD8           ; CRC on, reflected, width bit 4 (32 bits), sent complemented; LSB first
+.cfg 0x00           ; no stuffing, glitch filter off
+.cfg 0x8F           ; CRC width 32; the CRC starts after 8 bytes (preamble + SFD)
+.cfg 0x20 0x83      ; polynomial 0xEDB88320, low half
+.cfg 0xFF 0xFF      ; init 0xFFFFFFFF, low half
+.cfg 0xE3 0x20      ; residue (receive only), low half
+.cfg 0xB8 0xED      ; polynomial, high half
+.cfg 0xFF 0xFF      ; init, high half
+.cfg 0xBB 0xDE      ; residue, high half
+.cfg 0x00           ; glitch-filter interval check off
+.cfg 0x00           ; no clock recovery (receive only)
+.cfg 0x00 0x05 0x00 ; bit period: 5 clocks
+.cfg 0x00 0x00 0x00 0x00
+
+.phys
+        release 6                   ; (a timed wait cannot be the first instruction)
+        pipe_ctrl tx_reset
+        emit_tx 0 diff run          ; the whole frame, then the line high
+        br_noflag tx_underrun idle
+        emit 4 1                    ; UNDERRUN
+idle:   wait_fall 7 15              ; hold TP_IDL for 3 bit times
+        release 0
+        release 1
+        emit 3 1                    ; DONE
+        halt
+
+.protocol
+
+        tx_push 0x55  ; preamble
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0x55
+        tx_push 0xD5  ; start-of-frame delimiter
+        tx_push 0xFF  ; frame: destination, source, type, payload
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0xFF
+        tx_push 0x02
+        tx_push 0x00
+        tx_push 0x5E
+        tx_push 0x10
+        tx_push 0x00
+        tx_push 0x01
+        tx_push 0x08
+        tx_push 0x00
+        tx_push 0x00
+        tx_push 0x25
+        tx_push 0x4A
+        tx_push 0x6F
+        tx_push 0x94
+        tx_push 0xB9
+        tx_push 0xDE
+        tx_push 0x03
+        tx_push 0x28
+        tx_push 0x4D
+        tx_push 0x72
+        tx_push 0x97
+        tx_push 0xBC
+        tx_push 0xE1
+        tx_push 0x06
+        tx_push 0x2B
+        tx_push 0x50
+        tx_push 0x75
+        tx_push 0x9A
+        tx_push 0xBF
+        tx_push 0xE4
+        tx_push 0x09
+        tx_push 0x2E
+        tx_push 0x53
+        tx_push 0x78
+        tx_push 0x9D
+        tx_push 0xC2
+        tx_push 0xE7
+        tx_push 0x0C
+        tx_push 0x31
+        tx_push 0x56
+        tx_push 0x7B
+        tx_push 0xA0
+        tx_push 0xC5
+        tx_push 0xEA
+        tx_push 0x0F
+        tx_push 0x34
+        tx_push 0x59
+        tx_push 0x7E
+        tx_push 0xA3
+        tx_push 0xC8
+        tx_push 0xED
+        tx_push 0x12
+        tx_push 0x37
+        tx_push 0x5C
+        tx_push 0x81 last
+        pop                         ; done: wait here

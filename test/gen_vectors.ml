@@ -1294,6 +1294,210 @@ module Can = struct
   let cfg_bytes = profile @ [ (1 lsl pad) lor (1 lsl commit) ]
 end
 
+(* ---- 10 Mbit Ethernet transmit: copied verbatim from test_tt_um_dual_eth_tx.ml
+   (scripts/check_vector_copies.sh fails if they differ) ---- *)
+module EthTx = struct
+  let tx_pin = 0
+  let done_pin = 3
+  let underrun_pin = 4
+
+  (* ---- references ---- *)
+  let crc32 bytes =
+    let c = ref 0xFFFFFFFF in
+    List.iter
+      (fun b ->
+        for k = 0 to 7 do
+          let bit = (b lsr k) land 1 in
+          let fb = (!c land 1) lxor bit in
+          c := !c lsr 1;
+          if fb = 1 then c := !c lxor 0xEDB88320
+        done)
+      bytes;
+    !c lxor 0xFFFFFFFF
+
+  let fcs body = List.init 4 (fun k -> (crc32 body lsr (8 * k)) land 0xFF)
+  let preamble = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ]
+
+  let body =
+    [ 0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0x02; 0x00; 0x5E; 0x10; 0x00; 0x01; 0x08; 0x00 ]
+    @ List.init 46 (fun k -> (k * 37) land 0xFF)
+
+  (* half-cycle levels -> bytes, or the index of the first malformed cell *)
+  let decode ~p halves =
+    let h = Array.of_list halves in
+    let n = Array.length h / (2 * p) in
+    let bad = ref None in
+    let bits =
+      List.init n (fun k ->
+        let b = h.((2 * p * k) + p) in
+        for m = 0 to (2 * p) - 1 do
+          let want = if m < p then 1 - b else b in
+          if h.((2 * p * k) + m) <> want && !bad = None then bad := Some k
+        done;
+        b)
+    in
+    let rec bytes = function
+      | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r ->
+        (b0 lor (b1 lsl 1) lor (b2 lsl 2) lor (b3 lsl 3) lor (b4 lsl 4) lor (b5 lsl 5) lor (b6 lsl 6) lor (b7 lsl 7))
+        :: bytes r
+      | _ -> []
+    in
+    (bytes bits, n, !bad, Array.length h mod (2 * p))
+
+  (* ---- the program ---- *)
+  let cfg ~p ~crc =
+    [ (if crc then 0xD8 else 0); 0; (if crc then 0x8F else 0); 0x20; 0x83; 0xFF; 0xFF; 0xE3; 0x20; 0xB8; 0xED; 0xFF
+    ; 0xFF; 0xBB; 0xDE; 0; 0; 0; p; 0; 0; 0; 0; 0 ]
+
+  let phys ~p =
+    Engine.
+      [ release_pin ~pin:6
+      ; pipe_ctrl_ext ~tx_reset:true ()
+      ; emit_tx_run ~differential:true ~pin:tx_pin ()
+      ; branch_flag ~flag:flag_tx_underrun ~branch_if_set:false ~target:5
+      ; emit_state ~pin:underrun_pin ~level:true
+      ; wait_edge ~pin:7 ~falling:true ~payload:(3 * p)
+      ; release_pin ~pin:tx_pin
+      ; release_pin ~pin:(tx_pin + 1)
+      ; emit_state ~pin:done_pin ~level:true
+      ; wait_edge ~pin:7 ~falling:true ~payload:0
+      ]
+
+  let protocol ~last bytes =
+    let n = List.length bytes in
+    List.mapi (fun k b -> Protocol_engine.tx_push ~last:(last && k = n - 1) b) bytes
+    @ [ Protocol_engine.fifo_pop_instr ]
+end
+
+(* ---- 10BASE-T link (frames on SEND, link pulses while idle): copied verbatim from
+   test_tt_um_dual_eth_link.ml ---- *)
+module EthLink = struct
+  let tx_pin = 0
+  let sent_pin = 3
+  let underrun_pin = 4
+  let send_pin = 5
+  let prescale = 255
+  let p = 5
+  let slots = 16
+  let slot_ticks = 195
+  (* clocks TX+ stays high in a link pulse, and how many instructions keep
+     the line high after a frame (TP_IDL) *)
+  let pulse_pad = 4
+  let tp_idl_pad = 12
+
+  (* ---- references ---- *)
+  let crc32 bytes =
+    let c = ref 0xFFFFFFFF in
+    List.iter
+      (fun b ->
+        for k = 0 to 7 do
+          let bit = (b lsr k) land 1 in
+          let fb = (!c land 1) lxor bit in
+          c := !c lsr 1;
+          if fb = 1 then c := !c lxor 0xEDB88320
+        done)
+      bytes;
+    !c lxor 0xFFFFFFFF
+
+  let fcs body = List.init 4 (fun k -> (crc32 body lsr (8 * k)) land 0xFF)
+  let preamble = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ]
+
+  let body =
+    [ 0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0x02; 0x00; 0x5E; 0x10; 0x00; 0x01; 0x08; 0x00 ]
+    @ List.init 46 (fun k -> (k * 37) land 0xFF)
+
+  let decode halves =
+    let h = Array.of_list halves in
+    let n = Array.length h / (2 * p) in
+    let bad = ref None in
+    let bits =
+      List.init n (fun k ->
+        let b = h.((2 * p * k) + p) in
+        for m = 0 to (2 * p) - 1 do
+          let want = if m < p then 1 - b else b in
+          if h.((2 * p * k) + m) <> want && !bad = None then bad := Some k
+        done;
+        b)
+    in
+    let rec bytes = function
+      | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r ->
+        (b0 lor (b1 lsl 1) lor (b2 lsl 2) lor (b3 lsl 3) lor (b4 lsl 4) lor (b5 lsl 5) lor (b6 lsl 6) lor (b7 lsl 7))
+        :: bytes r
+      | _ -> []
+    in
+    (bytes bits, !bad, Array.length h mod (2 * p))
+
+  (* ---- the program ---- *)
+  let cfg =
+    [ 0xD8; 0; 0x8F; 0x20; 0x83; 0xFF; 0xFF; 0xE3; 0x20; 0xB8; 0xED; 0xFF; 0xFF; 0xBB; 0xDE; 0; 0; 0; p; 0; 0; 0; 0; 0 ]
+
+  let phys =
+    (* two copies of the 16 ms loop: A checks for SEND going high, B (after
+       a frame) for SEND going low, so the link pulses never stop while the
+       host takes its time; B hands over to A at the same slot, so the count
+       is not disturbed *)
+    let pulse = 6 in
+    let nlp_a = 3 in
+    let slots_a = nlp_a + pulse in
+    let send = slots_a + (2 * slots) + 2 in
+    let after_underrun = send + 4 in
+    let nlp_b = after_underrun + tp_idl_pad + 4 in
+    let slots_b = nlp_b + pulse in
+    let drop = slots_b + (2 * slots) + 2 in
+    Engine.(
+      let always target =
+        (* the transmit pipe's `more` flag does not change while nothing is
+           sent, so this pair always branches *)
+        [ branch_flag ~flag:flag_tx_more ~branch_if_set:true ~target
+        ; branch_flag ~flag:flag_tx_more ~branch_if_set:false ~target
+        ]
+      in
+      let link_pulse =
+        (emit_state ~pin:tx_pin ~level:true :: List.init pulse_pad (fun _ -> emit_state ~pin:(tx_pin + 1) ~level:false))
+        @ [ emit_state ~pin:tx_pin ~level:false ]
+      in
+      let loop check =
+        List.concat (List.init slots (fun k -> [ wait_edge ~pin:7 ~falling:true ~payload:slot_ticks; check k ]))
+      in
+      [ release_pin ~pin:6 (* a timed wait cannot be the first instruction *)
+      ; emit_state ~pin:(tx_pin + 1) ~level:false
+      ; emit_state ~pin:tx_pin ~level:false (* idle: zero differential *)
+      ]
+      (* nlp_a *)
+      @ link_pulse
+      @ loop (fun _ -> branch_cond ~pin:send_pin ~branch_if_high:true ~target:send)
+      @ always nlp_a
+      (* send *)
+      @ [ pipe_ctrl_ext ~tx_reset:true ()
+        ; emit_tx_run ~differential:true ~pin:tx_pin ()
+        ; branch_flag ~flag:flag_tx_underrun ~branch_if_set:false ~target:after_underrun
+        ; emit_state ~pin:underrun_pin ~level:true
+        ]
+      @ List.init tp_idl_pad (fun _ -> emit_state ~pin:(tx_pin + 1) ~level:false)
+      @ [ emit_state ~pin:tx_pin ~level:false (* end of TP_IDL: back to idle *)
+        ; emit_state ~pin:sent_pin ~level:true
+        ]
+      @ always slots_b (* the 16 ms count starts at TP_IDL *)
+      (* nlp_b *)
+      @ link_pulse
+      @ loop (fun k -> branch_cond ~pin:send_pin ~branch_if_high:false ~target:(drop + (3 * k)))
+      @ always nlp_b
+      (* drop: SEND is low after slot k; SENT down, carry on in A after slot k *)
+      @ List.concat
+          (List.init slots (fun k -> emit_state ~pin:sent_pin ~level:false :: always (slots_a + (2 * (k + 1))))))
+
+  let protocol =
+    let frame = preamble @ body in
+    let n = List.length frame in
+    Protocol_engine.(
+      [ branch_pin ~pin:send_pin ~branch_if_high:false ~target:0 ]
+      @ List.mapi (fun k b -> tx_push ~last:(k = n - 1) b) frame
+      @ [ branch_pin ~pin:send_pin ~branch_if_high:true ~target:(n + 1)
+        ; (* nothing is ever popped, so bit 15 of the last word stays 0 *)
+          branch_word ~bit:15 ~branch_if_one:false ~target:0
+        ])
+end
+
 [@@@warning "+32"]
 
 let () =
@@ -1370,6 +1574,19 @@ let () =
 "
       Uart.bit_cycles Uart.rx Uart.tx Uart.ferr (json_list Uart.phys_prog) (json_list Uart.protocol_prog)
       (json_list [ 0x55; 0xA3 ])
+  | [ _; "eth_tx" ] ->
+    let p = 5 in
+    Printf.printf
+      "{\n  \"prescale\": 0,\n  \"period\": %d,\n  \"cfg\": %s,\n  \"pins\": {\"tx\": %d, \"done\": %d, \"underrun\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"frame\": %s\n}\n"
+      p (json_list (EthTx.cfg ~p ~crc:true)) EthTx.tx_pin EthTx.done_pin EthTx.underrun_pin
+      (json_list (EthTx.phys ~p)) (json_list (EthTx.protocol ~last:true (EthTx.preamble @ EthTx.body)))
+      (json_list EthTx.body)
+  | [ _; "eth_link" ] ->
+    Printf.printf
+      "{\n  \"prescale\": %d,\n  \"period\": %d,\n  \"slots\": %d,\n  \"slot_ticks\": %d,\n  \"cfg\": %s,\n  \"pins\": {\"tx\": %d, \"sent\": %d, \"underrun\": %d, \"send\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"frame\": %s\n}\n"
+      EthLink.prescale EthLink.p EthLink.slots EthLink.slot_ticks (json_list EthLink.cfg) EthLink.tx_pin
+      EthLink.sent_pin EthLink.underrun_pin EthLink.send_pin (json_list EthLink.phys) (json_list EthLink.protocol)
+      (json_list EthLink.body)
   | [ _; "shadow" ] ->
     Printf.printf
       "{\n  \"prescale\": 0,\n  \"cfg\": %s,\n  \"pins\": {\"line\": %d},\n  \"phys\": %s,\n  \"protocol\": %s,\n  \"records\": [{\"end\": 0, \"pc\": 4, \"mask\": %d}, {\"end\": 1, \"pc\": 6}]\n}\n"

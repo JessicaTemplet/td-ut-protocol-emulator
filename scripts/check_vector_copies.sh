@@ -5,7 +5,7 @@
 # Fail if a copy no longer matches its test file.
 cd "$(dirname "$0")/.." || exit 1
 status=0
-for pair in Uart:uart Ps2:ps2 Swd:swd SpiTarget:spi_target I2cTarget:i2c_target Can:can; do
+for pair in Uart:uart Ps2:ps2 Swd:swd SpiTarget:spi_target I2cTarget:i2c_target Can:can EthTx:eth_tx EthLink:eth_link; do
   mod=${pair%%:*}; name=${pair##*:}
   want=$(tr -d '\r' < "test/test_tt_um_dual_$name.ml" | awk '/^module Sim/{exit} /^let /{f=1} f')
   got=$(tr -d '\r' < test/gen_vectors.ml | awk -v m="module $mod = struct" '$0==m{f=1;next} f&&/^end$/{f=0} f' | sed 's/^  //')

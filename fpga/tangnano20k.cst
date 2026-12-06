@@ -1,0 +1,29 @@
+// Tang Nano 20K (GW2AR-LV18QN88C8/I7) pins for the timing check in
+// scripts/run_fpga_timing.sh. clk is the board's 27 MHz oscillator (pin 4);
+// the rest are arbitrary bonded pins, not mapped to the headers.
+IO_LOC "clk" 4;
+IO_LOC "rst_n" 25;
+IO_LOC "ui_in[0]" 26;
+IO_LOC "ui_in[1]" 27;
+IO_LOC "ui_in[2]" 28;
+IO_LOC "ui_in[3]" 29;
+IO_LOC "ui_in[4]" 30;
+IO_LOC "ui_in[5]" 31;
+IO_LOC "ui_in[6]" 32;
+IO_LOC "ui_in[7]" 33;
+IO_LOC "uo_out[0]" 34;
+IO_LOC "uo_out[1]" 35;
+IO_LOC "uo_out[2]" 36;
+IO_LOC "uo_out[3]" 37;
+IO_LOC "uo_out[4]" 38;
+IO_LOC "uo_out[5]" 39;
+IO_LOC "uo_out[6]" 40;
+IO_LOC "uo_out[7]" 41;
+IO_LOC "uio[0]" 42;
+IO_LOC "uio[1]" 48;
+IO_LOC "uio[2]" 49;
+IO_LOC "uio[3]" 51;
+IO_LOC "uio[4]" 52;
+IO_LOC "uio[5]" 53;
+IO_LOC "uio[6]" 54;
+IO_LOC "uio[7]" 55;

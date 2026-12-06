@@ -16,7 +16,14 @@ protocol blocks), both off unless a program configures them:
   configurations of the same hardware. Completed bytes go to uE1 through
   the FIFO, followed by a status word (CRC ok, stuffing error, alignment).
 * **Glitch filter**: a pin change is accepted only after N consecutive
-  stable samples (N from the config; 0 = bypass).
+  stable samples, and (second stage) only once the previous level has
+  held at least  clocks, which drops a bounce right after a
+  real edge without delaying the edge (both from the config; 0 and 0 =
+  bypass).
+* **Manchester transmit**: one  instruction sends a whole
+  frame from the transmit pipe (CRC appended) as a Manchester line on
+  both clock edges, so 10 Mbit Ethernet at 50 MHz gets its mid-bit edge
+  exactly 2.5 clocks in.
 
 This `tt_um_dual` target is the dual-engine core wired onto real
 `tt_um` pins. See `README.md` and `ROADMAP.md` in the repository for the
@@ -57,4 +64,8 @@ None required for basic bring-up; an external pull-up is needed on
 any pin used as an open-drain protocol line (e.g. I2C SDA/SCL). For the
 USB low-speed receive demo, D- and D+ go on `uio[0]` and `uio[1]` (a
 real USB connection also needs the usual series resistors and level
-handling, which this chip does not provide).
+handling, which this chip does not provide). For 10 Mbit Ethernet
+transmit, TX+ and TX- come out on  and  and need an
+off-chip line driver and transformer. The link partner also expects
+a link pulse every 16 ms while idle; the `eth_link` example program
+sends them and a frame whenever `uio[5]` (SEND) goes high.

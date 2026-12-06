@@ -278,6 +278,13 @@ module O = struct
     sampled_bit   : 'a;
     pins_out      : 'a; [@bits 8]
     pins_oe       : 'a; [@bits 8]
+    (* pins_out = pins_base ^ (ddr_mask & ddr_n), with pins_base and
+       ddr_mask from rising-edge logic only: a top that has more muxing
+       after the engine applies the falling-edge register last, right at
+       the pad (tt_core.ml), so its half-cycle path stays short *)
+    pins_base     : 'a; [@bits 8]
+    ddr_mask      : 'a; [@bits 8]
+    ddr_n         : 'a;
     pc            : 'a; [@bits 9]
     halted        : 'a;
     byte_ready    : 'a;
@@ -377,9 +384,16 @@ let pipe_ctrl_ext ?(reset = false) ?(prev_level = false) ?(crc_init = false) ?(t
 
 (* EMIT_TX: drive `pin` with the transmit pipe's next line bit. With
    [open_drain] a 0 drives low and a 1 releases the pin. *)
-let emit_tx ?(open_drain = false) ?(differential = false) ~pin () =
+let emit_tx ?(open_drain = false) ?(differential = false) ?(run = false) ~pin () =
   encode ~opcode:1 ~pin ~mode:0
-    ~payload:(2 lor (if open_drain then 1 else 0) lor if differential then 4 else 0)
+    ~payload:
+      (2 lor (if open_drain then 1 else 0) lor (if differential then 4 else 0) lor if run then 8 else 0)
+
+(* EMIT_TX run: the whole frame as a Manchester line on both clock edges
+   (manchester_tx.ml). The instruction finishes after the last CRC bit. *)
+let emit_tx_run ?(differential = false) ~pin () = emit_tx ~differential ~run:true ~pin ()
+
+let flag_tx_underrun = 3
 
 let branch_cond ~pin ~branch_if_high ~target =
   encode ~opcode:3 ~pin ~mode:(if branch_if_high then 1 else 0) ~payload:target
@@ -500,6 +514,9 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
   let is_pipe_ctrl = is_shift &&: mode &&: (pipe_sub_op ==:. 3) in
   let is_normal_shift = is_shift &&: (~:mode) in
   let is_emit_tx = is_emit &&: select payload 1 1 in
+  (* EMIT_TX payload[3] = run: the whole frame as a Manchester line on both
+     clock edges (manchester_tx.ml, 10 Mbit Ethernet transmit) *)
+  let is_tx_run = is_emit_tx &&: select payload 3 3 in
   let is_flag_branch = is_branch &&: select payload 9 9 in
 
   (* Input pin mux: 1-of-8, selected by the current instruction's
@@ -596,19 +613,35 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
       ; margin = rec_.Clock_recovery.O.margin
       }
   in
+  let mtx_step = wire 1 and mtx_crc = wire 1 in
   let tx =
     Txpipe.create
       { Txpipe.I.clk = inputs.clk
       ; rst_n = inputs.rst_n
       ; cfg = inputs.tx_cfg
-      ; step = advance &&: is_emit_tx
+      ; step = (advance &&: is_emit_tx &&: (~:is_tx_run)) |: mtx_step
       ; ctrl_reset = now_or_later (pbit 3)
-      ; ctrl_crc_append = now_or_later (pbit 4)
+      ; ctrl_crc_append = now_or_later (pbit 4) |: mtx_crc
       ; prev_init = prev_level
       ; fifo_data = inputs.tx_fifo_data
       ; fifo_empty = inputs.tx_fifo_empty
       }
   in
+  let tx_c = Bitpipe.decode_cfg inputs.tx_cfg in
+  let mtx =
+    Manchester_tx.create
+      { Manchester_tx.I.clk = inputs.clk
+      ; rst_n = inputs.rst_n
+      ; go = run &&: is_tx_run &&: (~:(inputs.profile_settling))
+      ; period = select tx_c.Bitpipe.rec_period 19 8
+      ; crc_en = tx_c.Bitpipe.crc_en
+      ; line = tx.Txpipe.O.line
+      ; more = tx.Txpipe.O.more
+      ; would_stall = tx.Txpipe.O.would_stall
+      }
+  in
+  mtx_step <== mtx.Manchester_tx.O.step;
+  mtx_crc <== mtx.Manchester_tx.O.crc_append;
   let would_push =
     (is_normal_shift &&: payload_bit0)
     ||: is_capture ||: is_pipe_status
@@ -616,7 +649,8 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
   in
   let shift_advance_ok =
     ~:((would_push &&: inputs.push_stall)
-       |: (is_emit_tx &&: tx.Txpipe.O.would_stall)
+       |: (is_emit_tx &&: (~:is_tx_run) &&: tx.Txpipe.O.would_stall)
+       |: (is_tx_run &&: (~:(mtx.Manchester_tx.O.finished)))
        |: (inputs.profile_settling &&: ((is_shift &&: mode) |: is_emit_tx))
        |: (bit_sync &&: (~:(rec_.Clock_recovery.O.pending)))
        |: (is_pipe_status &&: rec_.Clock_recovery.O.margin_busy)
@@ -629,7 +663,7 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
      until the receive pipe's next reset. (A stepped PIPE_BIT stalls rather
      than push into a full FIFO, so this can only happen in run mode.) *)
   let lost = wire 1 in
-  let flags = [ tx.Txpipe.O.more; rec_.Clock_recovery.O.overrun; lost ] in
+  let flags = [ tx.Txpipe.O.more; rec_.Clock_recovery.O.overrun; lost; mtx.Manchester_tx.O.underrun ] in
   let flag = mux pin_sel (flags @ List.init (8 - List.length flags) (fun _ -> gnd)) in
   let cond = mux2 is_flag_branch flag rx_pin in
   branch_taken <== (is_branch &&: mux2 mode cond (~:cond));
@@ -649,13 +683,42 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
   let emit_level = mux2 is_emit_tx tx.Txpipe.O.line mode in
   (* differential EMIT_TX also writes the paired pin, complemented *)
   let is_diff = is_emit_tx &&: pbit 2 in
-  let pair_hit i = advance &&: is_diff &&: (pin_sel ==:. i lxor 1) in
+  (* a Manchester run's own pins are written by the unit (below), never by
+     this generic path: when the run instruction advances, the transmit
+     pipe's idle line bit would otherwise overwrite the end-of-frame high
+     and turn TP_IDL negative one clock after the frame *)
+  let emit_hit = advance &&: is_emit &&: (~:is_tx_run) in
+  let pair_hit i = emit_hit &&: is_diff &&: (pin_sel ==:. i lxor 1) in
+  (* Manchester run: while the frame goes out on both edges, the pin's own
+     register follows the unit's next level, so when the run ends it
+     already holds the end-of-frame level (high, complement low) and the
+     pin goes back to it with no gap *)
+  let mtx_drive = mtx.Manchester_tx.O.step |: mtx.Manchester_tx.O.active in
+  let mtx_hit i = mtx_drive &&: (pin_sel ==:. i) in
+  let mtx_pair i = mtx_drive &&: is_diff &&: (pin_sel ==:. i lxor 1) in
+  let mtx_b = mtx.Manchester_tx.O.b_next in
   let out_reg i =
     reg_fb ~enable:(one 1) spec ~width:1 ~f:(fun cur ->
-      mux2 (advance &&: is_emit &&: (pin_sel ==:. i)) emit_level
-        (mux2 (pair_hit i) (~:(tx.Txpipe.O.line)) cur))
+      mux2 (mtx_hit i) mtx_b
+        (mux2 (mtx_pair i) (~:mtx_b)
+           (mux2 (emit_hit &&: (pin_sel ==:. i)) emit_level
+              (mux2 (pair_hit i) (~:(tx.Txpipe.O.line)) cur))))
   in
-  let pins_out = concat_msb (List.init 8 (fun i -> out_reg (7 - i))) in
+  let mtx_active = mtx.Manchester_tx.O.active in
+  (* the Manchester pin is ddr_p ^ ddr_n and its pair the complement,
+     ~ddr_p ^ ddr_n: the rising-edge part goes through the pin mux here,
+     and the falling-edge register is XORed in last, on the pins in
+     ddr_mask, so it never sits behind a mux (see the O record) *)
+  let ddr_p = mtx.Manchester_tx.O.ddr_p in
+  let ddr_n = mtx.Manchester_tx.O.ddr_n in
+  let mtx_own i = mtx_active &&: (pin_sel ==:. i) in
+  let mtx_pair_now i = mtx_active &&: is_diff &&: (pin_sel ==:. i lxor 1) in
+  let bits f = concat_msb (List.init 8 (fun k -> f (7 - k))) in
+  let pins_base =
+    bits (fun i -> mux2 (mtx_own i) ddr_p (mux2 (mtx_pair_now i) (~:ddr_p) (out_reg i)))
+  in
+  let ddr_mask = bits (fun i -> mtx_own i |: mtx_pair_now i) in
+  let pins_out = pins_base ^: (ddr_mask &: repeat ddr_n 8) in
 
   (* Output-enable demux: same per-pin sticky structure as out_reg
      above. Only updates when EMIT_STATE targets pin i; `payload_release`
@@ -667,7 +730,8 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
   let emit_oe = mux2 is_emit_tx (~:(payload_bit0 &&: tx.Txpipe.O.line)) (~:payload_bit0) in
   let oe_reg i =
     reg_fb ~enable:(one 1) spec ~width:1 ~f:(fun cur ->
-      mux2 (advance &&: is_emit &&: (pin_sel ==:. i)) emit_oe (mux2 (pair_hit i) vdd cur))
+      mux2 (mtx_hit i |: mtx_pair i) vdd
+        (mux2 (emit_hit &&: (pin_sel ==:. i)) emit_oe (mux2 (pair_hit i) vdd cur)))
   in
   let pins_oe = concat_msb (List.init 8 (fun i -> oe_reg (7 - i))) in
 
@@ -760,6 +824,9 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
   ; sampled_bit = rx_pin
   ; pins_out
   ; pins_oe
+  ; pins_base
+  ; ddr_mask
+  ; ddr_n
   ; pc
   ; halted
   ; byte_ready

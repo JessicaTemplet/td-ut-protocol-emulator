@@ -54,7 +54,8 @@ open Signal
      9,10:  CRC polynomial bits 31..16
      11,12: CRC init bits 31..16
      13,14: CRC residue bits 31..16
-     15:    reserved (0)
+     15:    glitch-filter interval check, min_gap in clocks (profile 0 only;
+            used by Dual, not by this unit). 0 = off.
      Bit-clock recovery (clock_recovery.ml; receive only):
      16: [0] rec_en  [3:1] the pin it tracks  [6:4] gain shift: an edge
                moves the phase by (error >> shift), 0 = snap to the edge

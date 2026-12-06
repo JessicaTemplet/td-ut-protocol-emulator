@@ -29,7 +29,7 @@ AXIOM=/path/to/Axiom/.axiom-bin/axiom ./test.sh
 
 `test.sh` builds `tdasm` and checks two things:
 
-- The thirteen examples assemble to exactly the prescale, config bytes and program words that `test/gen_vectors.ml` produces (`gl_test/*_vectors.json` in this repo). Those are the same vectors cocotb replays against the shipped Verilog and the gate-level netlist.
+- The fifteen examples assemble to exactly the prescale, config bytes and program words that `test/gen_vectors.ml` produces (`gl_test/*_vectors.json` in this repo). Those are the same vectors cocotb replays against the shipped Verilog and the gate-level netlist.
 - Every file in `tests/bad/` is refused with the expected error message.
 - `.profile` bytes land at config index 32N + k, and the `.loopback` mask at index 24.
 
@@ -66,9 +66,9 @@ Comments start with `;` or `#`. Operands are separated by spaces or commas. Numb
 | `pipe_crc_lo` / `pipe_crc_hi` | Push the receive CRC register's low / high half: XORed with the residue, a bad packet's syndrome. |
 | `pipe_period` | Push the clock recovery's learned bit period (1/16ths of a cycle). |
 | `pipe_ctrl [reset] [idle_high] [crc_init] [tx_reset] [tx_crc] [sel_rx] [sel_tx] [p0..p3]` | Bit-pipe controls: receive-pipe reset / idle level / CRC reload, transmit-pipe reset and CRC append, and pointing the receive or transmit pipe at profile `pN`. |
-| `emit_tx P [open_drain] [diff]` | EMIT_TX: drive pin P with the transmit pipe's next line bit. `open_drain` drives the 0s and releases the 1s; `diff` also drives pin P xor 1 with the complement. |
+| `emit_tx P [open_drain] [diff] [run]` | EMIT_TX: drive pin P with the transmit pipe's next line bit. `open_drain` drives the 0s and releases the 1s; `diff` also drives pin P xor 1 with the complement. `run` sends the whole frame as a Manchester line on both clock edges, one bit per profile bit period (bytes 18-19), appends the CRC and finishes with the line high (10 Mbit Ethernet transmit). |
 | `br_high P T` / `br_low P T` | BRANCH_COND on the current level of pin P. |
-| `br_flag F T` / `br_noflag F T` | BRANCH_COND on internal flag F (0–7, `tx_more` = 0: the transmit pipe still has data, CRC or a stuff bit to send, `rec_overrun` = 1: the clock recovery's sample strobe was missed, `rx_lost` = 2: `pipe_run` found the FIFO full and lost a byte). |
+| `br_flag F T` / `br_noflag F T` | BRANCH_COND on internal flag F (0–7, `tx_more` = 0: the transmit pipe still has data, CRC or a stuff bit to send, `rec_overrun` = 1: the clock recovery's sample strobe was missed, `rx_lost` = 2: `pipe_run` found the FIFO full and lost a byte, `tx_underrun` = 3: an `emit_tx run` frame was cut short because µE1 had no byte ready). |
 
 ### µE1 (`.protocol`), from `protocol_engine.ml`
 
@@ -103,6 +103,8 @@ The order and checksum follow `dual_loader.ml`: the prescale byte, then the conf
 | `examples/usb_rx.tds` | USB low-speed receive through the bit pipe, with the CRC result on a flag pin. |
 | `examples/usb_rx_rec.tds` | USB low-speed receive sampling from the bit-clock recovery: no calibrated waits, tolerates a sender off by 1.5%. |
 | `examples/eth_rx.tds` | 10 Mbit Ethernet receive at 50 MHz: Manchester decoding, delimiter hunt and CRC-32 in hardware, one µE0 instruction per frame. |
+| `examples/eth_tx.tds` | 10 Mbit Ethernet transmit at 50 MHz: one µE0 instruction sends the frame and its CRC-32 as a Manchester line on both clock edges, differential on uio 0/1. |
+| `examples/eth_link.tds` | A 10BASE-T link: a 100 ns link pulse every 16 ms while idle (16 timed waits at prescale 255), a frame whenever SEND (uio 5) goes high, SENT on uio 3. |
 | `examples/usb_tx.tds` | USB low-speed transmit: µE1 pushes a DATA0 packet, µE0 sends it through the transmit pipe on differential D-/D+ with the CRC appended, then the EOP. |
 | `examples/uart_echo.tds` | UART 8N1 echo at 115200: timed waits, the bit pipe and the transmit pipe on their all-zero default profile (plain LSB-first shifters), framing-error flag, an idle gate that resynchronises at power-up and after a framing error. |
 | `examples/ps2_uart.tds` | PS/2 keyboard to UART bridge: odd parity checked by the bit pipe as a 1-bit CRC, PS/2's host inhibit (CLK held low) as flow control while each byte goes out as UART, a start-up inhibit and the glitch filter on CLK and DATA. |
