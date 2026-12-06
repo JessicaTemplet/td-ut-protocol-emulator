@@ -167,4 +167,7 @@ To cite this project, use GitHub's "Cite this repository" button (from [`CITATIO
 
 ## AI Usage Disclosure
 
-Claude was used to varying degrees throughout this process, primarily for tests, documentation, extended debugging sessions, and to accelerate realignment with the correct target. The assembler and loader (`tools/tdasm`) was written by Claude, in Axiom, and verified against the hardware's own test vectors. The majority of the chip's code is human written, with AI verification and review to prevent compounding failures and facilitate a better outcome than solo execution could have produced.
+I used Claude (Anthropic) throughout: it wrote the assembler and most of the documentation, reviewed and corrected
+my tests, found RTL bugs that I fixed, and found and fixed sign-off problems that I approved. The chip's architecture and most of its RTL
+are mine. Who did what, and the check that covers each piece, is in the write-up:
+[section 8](docs/writeup.md#8-how-it-was-built-and-how-ai-tools-were-used).

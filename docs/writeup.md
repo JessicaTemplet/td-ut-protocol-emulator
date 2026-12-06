@@ -268,9 +268,18 @@ fails if any committed copy is stale, so the repository can't quietly drift from
 The RTL is written in Hardcaml (OCaml); the Verilog is generated. The assembler is written in Axiom.
 
 I used Claude (Anthropic's model, through Claude Code) throughout. The chip's architecture and most of its RTL
-are mine. Claude wrote most of the tests and much of the documentation, ran long debugging sessions with me, and
-wrote the `tdasm` assembler and loader in Axiom, which is then checked byte for byte against vectors generated
-from the hardware.
+are mine, and so are most of the tests, which Claude reviewed and corrected (most of them needed it). Claude wrote
+the vast majority of the documentation, ran long debugging sessions with me, and wrote the `tdasm` assembler and loader in
+Axiom. Every piece Claude touched has a check that doesn't depend on Claude being right:
+
+| Claude | Checked by | What the check caught | Me |
+|---|---|---|---|
+| Wrote the assembler (`tools/tdasm`) | Every one of the 15 examples must assemble to exactly the bytes the hardware's own programs generate; 14 malformed sources must each be refused | No encoder bug on record. Building it turned up three instruction-set changes that would be silent on a chip without the bit pipe, so the assembler targets this design only, and one rule that was too strict (a label name refused in both engines) | None of the assembler itself. I picked Axiom and contribute to the language (bug reports, the Windows target), but it turns out spotting bugs in a language and writing confidently in it are different skills. I tried. |
+| Reviewed and corrected the Cyclesim and cocotb benches | Models of the other device written separately from the RTL, and a control run for each mechanism that must fail | Bugs in the benches themselves: the SWD target model read the pulled-up turnaround cycle as a start bit; the UART bench sent a frame with no idle line first, which exposed a real power-up case the chip now handles; the transmit suite checked only the first cycle after a frame and missed the negative blip until the link-pulse program found it | Wrote most of the benches. Most of them had mistakes Claude caught, so they are a joint effort. |
+| Proposed the faults and wrote the mutation script | 62 injected faults, all caught, so none is equivalent; one candidate left out, with the reason in the script | It keeps the fixes honest: the negative blip went back in as a mutant to prove the new check catches it | Agreed the list. |
+| Found RTL bugs | A finding counts only with a test that reproduces it | A whole-design review before the 70 MHz harden found the run-time pins reaching logic unsynchronized (STA's worst path started at `uio_in[3]`), now a 2-flop synchronizer. A directed test caught a race where a pipe instruction right after a profile switch lost its first bit (7 ones read back instead of 8), now an interlock | Fixed them. |
+| Found and fixed sign-off problems in the CMOS5L retarget and the hardens | LVS, Magic DRC, antenna, timing at three corners and TT precheck on every harden | The SRAM macros' power pins out of reach of the standard power generator (now drawn by hand), a Magic DRC rule beside the macros that KLayout passed, and the 0.195 ns slow-corner miss | Reviewed and approved the fixes. |
+| Wrote the documentation | Every number rechecked against the repo and the latest run before it goes in; rounded-up numbers get unrounded | Its own drift: a status summary still describing an older, smaller chip, inline code dropped from the datasheet page, an FPGA figure rounded from 74.7 up to 75 | Documentation was my weak spot: I glossed over things, Claude called me on it, and we moved the writing to Claude so it would be thorough and accurate. I review it. |
 
 Neither of us caught the biggest mistake of the project. For weeks the design was built for IHP's sg13g2 process,
 not the competition's CMOS5L. I found out when I asked an unrelated question in the Tiny Tapeout Discord, and
@@ -278,10 +287,9 @@ someone asked which process I was on, then pointed out it wasn't the one I was a
 against Jane Street's own announcement, Claude helped speed up the retarget. So that one goes to a stranger on
 Discord, and the lesson stuck: check the assumption everything else rests on against a primary source.
 
-The verification approach above is partly a response to working with an AI: tests against independently written
-references, controls that must fail and injected faults that must be caught are how I made sure neither of us was
-fooling the other, or ourselves. A test written by the same hand as the code can share its blind spot, whether that
-hand is mine or a model's. A mutation that survives doesn't care who wrote it.
+A test written by the same hand as the code can share its blind spot, whether that hand is mine or a model's. That
+is why every row above ends in a check that doesn't care who wrote the thing it checks. A mutation that survives
+doesn't care who wrote it either.
 
 ## 9. Where to look
 
