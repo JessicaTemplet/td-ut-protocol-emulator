@@ -16,7 +16,7 @@
 ; is the running XOR of every committed byte, config bytes included,
 ; which is what the chip shows on uo_out before `go`.
 ;
-; See README.md beside this file for the source syntax.
+; See readme.md beside this file for the source syntax.
 (import IO)
 (import Str)
 (import Fmt)

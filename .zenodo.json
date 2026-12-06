@@ -31,5 +31,5 @@
     "Paige, C. Axiom (version 0.7.9). https://github.com/chrispaig3/Axiom",
     "Jane Street. Hardcaml. https://github.com/janestreet/hardcaml"
   ],
-  "notes": "Claude (Anthropic) was used for tests, documentation, debugging and review; the assembler and loader (tools/tdasm) was written by Claude. See the AI Usage Disclosure in README.md."
+  "notes": "Claude (Anthropic) was used for tests, documentation, debugging and review; the assembler and loader (tools/tdasm) was written by Claude. See the AI Usage Disclosure in readme.md."
 }

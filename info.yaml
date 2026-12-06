@@ -2,7 +2,7 @@ yaml_version: 6
 project:
   title: "TD-uT Protocol Emulator (dual-engine)"
   author: "Jessica Templet"
-  description: "Reprogrammable dual-engine (uE0 physical + uE1 protocol) protocol emulator ASIC for the Jane Street open-source protocol emulator challenge. Top module tt_um_dual: the dual-engine core on real tt_um pins, targeting IHP CMOS5L (see README.md and docs/design/design_rationale.txt)."
+  description: "Reprogrammable dual-engine (uE0 physical + uE1 protocol) protocol emulator ASIC for the Jane Street open-source protocol emulator challenge. Top module tt_um_dual: the dual-engine core on real tt_um pins, targeting IHP CMOS5L (see readme.md and docs/design/design_rationale.txt)."
   tiles: "8x4"
   analog_pins: 0
   uses_vapwr: false

@@ -10,7 +10,7 @@
 # path (byte-lane wiring, single shared address port, write-through timing).
 #
 # Needs: iverilog, cocotb (see requirements.txt), and the CMOS5L PDK
-# (PDK_ROOT; ../README.md says how to install it).
+# (PDK_ROOT; ../readme.md says how to install it).
 
 .DEFAULT_GOAL := sim
 SIM ?= icarus

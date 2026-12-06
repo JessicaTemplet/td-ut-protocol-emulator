@@ -1,29 +1,19 @@
 # Roadmap: TD-µT protocol emulator (Tiny Tapeout, IHP CMOS5L)
 
-Status as of 2026-10-20. Deadline: **2027-01-18**. Target: `tt_um_dual`, 6x4 tiles, IHP `ihp-sg13cmos5l`.
+## Current status (2026-12-06)
 
-The step-by-step record of the build (every bug, dead end and measurement) is the **Build log** section at the end
-of this file. Reasons behind the larger changes of direction are in `docs/design/design_rationale.txt`; the original
-architecture is in `docs/design/design_blueprint.txt`.
+- **Target:** `tt_um_dual`, IHP `ihp-sg13cmos5l`, 8x4 tiles, 50 MHz. Deadline **2027-01-18**.
+- **Size:** 26,161 standard cells (2,578 flops, 6,978 repair buffers) + 6 SRAM macros, 43.9% utilization, 10.8 mW.
+- **Timing:** met at all three corners. Worst setup +0.525 ns (slow), worst hold +0.061 ns (fast).
+- **Sign-off (local, same steps as TT CI):** Magic DRC 0, route DRC 0, LVS clean, antenna 0, TT precheck pass.
+- **Tests:** 48 Cyclesim suites; 62 of 62 injected faults caught; cocotb 19 of 19 on the shipped Verilog, 18 of 18
+  on the gate-level netlist (one too long for gate level, skipped); FIFO formal proof; FPGA fit at 50 MHz.
+- **Programs:** 13, covering SPI, I2C, UART, PS/2, SWD, CAN, USB low speed and 10 Mbit Ethernet.
+- **Not done:** CI on the 8x4 version (not pushed yet), submission, a real board.
+- Every check and its command: [`verification.md`](verification.md). Contest write-up: [`docs/writeup.md`](docs/writeup.md).
 
-## Where it stands
-
-A reprogrammable dual-engine protocol emulator (µE0 physical layer, µE1 protocol layer, coupled by a 4-entry
-backpressured FIFO, programs loaded byte-serially over the pins). It **clears the real Tiny Tapeout toolchain end to
-end**: hardened with `tt_tool.py`, LVS / Magic DRC / route DRC / antenna / power-grid all clean, no timing
-violations, TT precheck passes, and the gate-level netlist passes the same testbench as the RTL.
-
-The part of the original pitch that goes beyond UART/SPI/I2C is built too: a generic hardware bit pipe (NRZI,
-bit-stuffing, CRC), a glitch filter, and a USB low-speed receive demo (items 6 and 7 below); caveats in
-`docs/design/design_rationale.txt`, Deviation 7.
-
-**In progress (not yet hardened):** the next features from `design_note_tx_clock_recovery.md`, built together so the
-chip is re-hardened once. Done so far: a transmit path that mirrors the bit pipe, with data decided at run time by µE1,
-a runtime profile table (separate receive and transmit profiles, switched and rewritten while running), and bit-clock
-recovery (a second-order digital PLL the receive loop samples from), and link-health reporting (timing margin in the
-status word, CRC syndrome, learned period), and 10 Mbit Ethernet receive (Manchester decoding, delimiter hunt and CRC-32
-in hardware, one µE0 instruction per frame). Next: the harden, attempting 70 MHz (50 MHz fallback). See Deviations 8
-to 11 and Build log sections 9 to 12. The last hardened numbers below are from before this work.
+Below: the original plan item by item, then the **Build log** (every bug, dead end and measurement, oldest first).
+Reasons behind the larger changes of direction are in `docs/design/design_rationale.txt`.
 
 ## The original 10-item plan, and what happened to each
 
@@ -35,45 +25,49 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
 | 4 | SPI, then I2C microcode | **Done** | Both run in Cyclesim, through the real `tt_um_dual` pins, and on the shipped Verilog + hardened netlist in cocotb. I2C uses the open-drain pin path. |
 | 5 | Formal verification of the FIFO | **Done for the FIFO** | SymbiYosys unbounded proof (PDR) of order/flags/drop semantics and pop-/push-liveness, with covers; plus a bounded-exhaustive check of all 4^10 sequences. System-level "no deadlock" across both engines is directed simulation on top of the proved FIFO contract. |
 | 6 | Hardware NRZI / bit-stuffing / CRC, then glitch filter | **Done** | `lib/bitpipe.ml`: one configurable unit, one `PIPE_BIT` instruction per bit (USB low speed and CAN are two configurations); `lib/glitch_filter.ml`: N-consecutive-samples filter. Checked against an independent transmitter, real USB vectors (SETUP token, GET_DESCRIPTOR CRC16), 300 random USB packets, 300 random CAN frames, all single-bit corruptions. Second stage (interval check, `min_gap` in profile byte 15) added later, see Build log section 19. |
-| 7 | Demonstrate one high-speed protocol (USB low-speed or CAN) | **Done (USB low speed, receive)** | A four-instruction loop receives USB low-speed packets on the dual-engine core, through the real pins and in cocotb on the shipped Verilog. The same program keeps up down to 8 cycles per bit (6.25 Mbit/s at 50 MHz). No transmit path and no per-edge resync yet. |
-| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. |
+| 7 | Demonstrate one high-speed protocol (USB low-speed or CAN) | **Done (USB low speed, receive)** | A four-instruction loop receives USB low-speed packets on the dual-engine core, through the real pins and in cocotb on the shipped Verilog. The same program keeps up down to 8 cycles per bit (6.25 Mbit/s at 50 MHz). Since then: USB transmit, per-edge resync (clock recovery), CAN, and 10 Mbit Ethernet receive and transmit. |
+| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. Current (8x4, everything in): 26,161 standard cells + 6 macros, 43.9% utilization, setup WNS +0.525 ns, hold WNS +0.061 ns, all checks clean (Build log section 19). |
 | 9 | Freeze the tape-out target | **Done** | `tt_um_dual`. `tt_um_logic` and `tt_um_system` are still generated as tested fallbacks. |
-| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. Pushed to GitHub; CI green on `a7efa34` (gds, precheck, gl_test, viewer). Remaining: submit. |
+| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. Pushed to GitHub; CI green on `a7efa34` (6x4, gds, precheck, gl_test, viewer). The 8x4 work is not pushed yet, so CI has not run on it. Remaining: push, CI, submit. |
 
 ## Verified so far
 
-- 25 Cyclesim suites (ISA, timer, loader, FIFO, dual-engine relay, CAPTURE, SPI, I2C, bit pipe, glitch filter,
-  USB low-speed receive, real-pin wiring)
+- 48 Cyclesim suites (`scripts/run_regression.sh`), covering every block and every program through the real
+  `tt_um_dual` pins
+- 62 injected hardware faults, each caught (`scripts/run_tx_mutation_test.sh`)
 - FIFO bounded-exhaustive check and SymbiYosys unbounded proof, each mutation-checked so they can fail
-- cocotb on the shipped `tt_um_dual.v` with the vendor SRAM model (SPI, I2C, USB good and corrupted packet), and on the
-  hardened gate-level netlist (4/4)
-- Physical, with the bit pipe: LVS 0, Magic DRC 0, route DRC 0, antenna 0, setup WNS +7.3 ns, hold WNS +0.057 ns,
-  0 max-slew, max-cap and max-fanout warnings at every corner
+- cocotb on the shipped `tt_um_dual.v` with the vendor SRAM model: 19 of 19; on the hardened 8x4 gate-level netlist:
+  18 of 18, with the strict 10BASE-T link test skipped (11 link pulses is too long at gate level)
+- An independently written model of a 10BASE-T receiving station checking the transmitted line in cocotb
+- Physical (8x4, 50 MHz): LVS clean, Magic DRC 0, route DRC 0, antenna 0, setup WNS +0.525 ns, hold WNS +0.061 ns,
+  no max-slew or max-cap violations at any corner
 - TT precheck (KLayout `ihp-sg13cmos5l` deck, pin, boundary, layer, cell-name checks): pass
-- One command re-runs everything: `scripts/run_regression.sh`
+- `tdasm`: 15 examples assemble to exactly the cocotb vectors; 14 malformed sources refused
+- FPGA (not a board build): places and routes on the Tang Nano 20K at 50 MHz (`scripts/run_fpga_timing.sh`)
+- One command re-runs everything but the harden and the assembler: `scripts/run_regression.sh`
 
 ## Remaining work, in order
 
-### A. Ship what exists (low risk, do first)
-1. Push to a GitHub repo built from the CMOS5L Tiny Tapeout template; let the real CI run the `gds`, `precheck` and
-   `gl_test` jobs (local runs used the same steps, but not their infrastructure).
-2. Fix anything CI finds (most likely candidates: the gate-level simulator version, see README).
+### A. Ship what exists
+1. Push the 8x4 work to GitHub and let the real CI run the `gds`, `precheck` and `gl_test` jobs (local runs used the
+   same steps, but not their infrastructure).
+2. Fix anything CI finds.
 3. Submit through the competition's process.
 
-### B. Hardening the design (optional, each invalidates the current layout and needs a full re-verify)
-- ~~**Hardware halt / program-overrun guard.**~~ Done (not yet hardened): each engine stops at the first address past
-  its loaded program. See Build log section 13.
-- ~~**Runtime-data output.**~~ Done (not yet hardened): `TX_PUSH`/`TX_ECHO` from µE1 and `EMIT_TX` on µE0, through the
-  transmit pipe. See Build log section 9.
+### B. Optional
+- ~~**Hardware halt / program-overrun guard.**~~ Done and hardened. See Build log section 13.
+- ~~**Runtime-data output.**~~ Done and hardened: `TX_PUSH`/`TX_ECHO` from µE1 and `EMIT_TX` on µE0. See Build log
+  section 9.
 - **System-level formal proof** that the two engines cannot deadlock (currently directed simulation).
+- A real 10BASE-T partner on an FPGA board (Build log section 19, "Not covered").
 
 ### C. The differentiators (the original thesis)
 - Done: hardware NRZI, bit-stuffing and CRC as one generic bit pipe; the N-sample glitch filter; USB low-speed receive
   simulated end to end and on the shipped Verilog; item 8 re-run with everything in.
-- Done since (not yet hardened): the transmit path, the runtime profile table, and USB transactions mixing CRC5 tokens
+- Done since (hardened): the transmit path, the runtime profile table, and USB transactions mixing CRC5 tokens
   and CRC16 data in one run.
-- Done since (not yet hardened): per-edge resync for a real 1.5%-tolerant USB link (bit-clock recovery).
-- Done since (not yet hardened): Manchester decoding and 10 Mbit Ethernet receive.
+- Done since (hardened): per-edge resync for a real 1.5%-tolerant USB link (bit-clock recovery).
+- Done since (hardened): Manchester decoding and 10 Mbit Ethernet receive.
 - Done since (programs only, nothing to re-harden): UART echo, a PS/2 keyboard to UART bridge, and an SWD host
   reading DPIDR. See Build log section 18.
 - Done since (programs only, nothing to re-harden): the chip as an SPI target, an I2C target and a CAN node. See
@@ -81,12 +75,11 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
 - Done since (RTL change, re-hardened): 10 Mbit Ethernet transmit and the glitch filter's interval check. See
   Build log section 19.
 
-Sequencing: A first so a valid entry exists; then C (it is the novelty claim, and the gate budget has room for it);
-B items as time allows. Each step in B and C ends with the full loop: regression, harden, precheck, gate-level bench.
+Every RTL change above ended with the full loop: regression, harden, precheck, gate-level bench.
 
 ## Reproducing
 
-See `README.md`: prerequisites, `scripts/run_regression.sh`, the hardening commands, and the pinned tool versions
+See `readme.md`: prerequisites, `scripts/run_regression.sh`, the hardening commands, and the pinned tool versions
 (tt-support-tools branch `ihp-sg13cmos5l`, LibreLane 3.1.0.dev3, PDK via the pinned IHP-Open-PDK commit).
 
 
@@ -730,6 +723,8 @@ Cyclesim suite against an independent device model in the bench, a cocotb test o
   µE1 treating WAIT as an error, and with the data counter one byte short. Each fails its suite.
 - `test/gen_vectors.ml` holds verbatim copies of the six programs (each test exe is self-contained);
   `scripts/check_vector_copies.sh`, run by the regression, fails if a copy no longer matches its test.
+- Gate level: with the six programs merged into 8x4, the cocotb bench on the same hardened 8x4 netlist (no RTL change,
+  so no re-harden) passes 16 of 16 (about 81 minutes).
 
 ## 19. 10 Mbit Ethernet transmit and the glitch filter's interval check
 

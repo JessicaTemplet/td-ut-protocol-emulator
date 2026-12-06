@@ -1,0 +1,170 @@
+# TD-µT: reprogrammable dual-engine protocol emulator (Tiny Tapeout, IHP CMOS5L)
+
+> **Start with [`docs/writeup.md`](docs/writeup.md)**: the contest write-up, how the chip works and how I know it
+> works. This README is the map of the repository.
+
+A chip that plays either side of a serial bus (SPI, I2C, UART, PS/2, SWD, CAN, USB low speed, 10 Mbit Ethernet) from
+programs loaded over its own pins, for anyone who needs to emulate a device, or check a real one, on the bench.
+Entry for Jane Street's open-source protocol emulator ASIC challenge (Tiny Tapeout, **IHP `ihp-sg13cmos5l`**, 8x4
+tiles, 50 MHz). Written in [Hardcaml](https://github.com/janestreet/hardcaml); the shipped Verilog is generated.
+
+[![gds](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml/badge.svg)](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml)
+Latest local results: [`verification.md`](verification.md#latest-results).
+
+```mermaid
+flowchart LR
+  subgraph IN["inputs"]
+    pins["tt_um pins"] --> sync["2-flop synchronizer"] --> gf["glitch filter<br/>stability + interval"]
+    lb["loopback mask<br/>(self-test)"] --> gf
+  end
+  ld["loader<br/>byte-serial, checksum"] --> E0
+  ld --> E1
+  ld --> PT
+  gf --> E0["µE0 physical engine<br/>512 words, timer,<br/>edges, pins"]
+  gf --> E1
+  E0 -- "4-entry FIFO<br/>hardware backpressure" --> E1["µE1 protocol engine<br/>512 words, decisions"]
+  E1 -- "TX FIFO" --> E0
+  E0 <--> BP["bit pipe RX / TX<br/>NRZI, stuffing, CRC up to 32"]
+  BP <--> CR["clock recovery<br/>digital PLL, Manchester decode,<br/>link-health monitor"]
+  BP --> MT["Manchester TX<br/>both clock edges"]
+  PT["profile table<br/>4 x 24 bytes"] --> BP
+  E1 -- "CFG_WR / PROFILE" --> PT
+  E0 --> ARB["pin arbitration<br/>(µE1 wins)"]
+  E1 --> ARB
+  MT --> ARB
+  ARB --> out["uio / uo pads"]
+  E0 --> SH["Shadow comparators<br/>Drive / Shadow / Check"]
+  E1 --> SH
+  gf --> SH
+  SH --> TS["trace store<br/>64 records per engine (SRAM)"] --> rd["readout on uo_out"]
+```
+
+**Shadow mode is the part to look at first.** Every program can run three ways. In Drive it is the device. In
+Shadow the same program, with the same cycle timing, releases its pads and turns every drive into a claim checked
+against the wire, so a program written to *emulate* one side of a protocol also *verifies* a real device on that
+side. Check mode compares while still driving, which catches bus contention. Each mismatch is recorded with the
+program counter of the claim, the pins that disagreed, what the wire showed and a timestamp; each engine keeps 64
+records in its own SRAM, read back over the pins. Shadow cannot change when anything executes, so Shadow of a Drive
+program logs nothing by construction, and a deliberately wrong claim logs exactly the expected records at the
+expected program counters (`test_shadow`, `test_tt_um_dual_shadow`, cocotb `shadow_self_check`).
+
+**Hardware evidence.** Not fabricated yet. The 8x4 layout hardens clean at 50 MHz (DRC, LVS, antenna, timing at all
+three corners, TT precheck) and the post-layout netlist passes the same cocotb bench as the RTL. The shipped Verilog
+also places and routes on a Tang Nano 20K FPGA at 50 MHz; that is a fit-and-timing check with arbitrary pins and no
+PLL, not a prototype.
+
+## Documents
+
+* [`docs/writeup.md`](docs/writeup.md): the contest write-up.
+* [`verification.md`](verification.md): every check, its command and the latest results.
+* [`roadmap.md`](roadmap.md): where the project stands, the original plan item by item, and what remains.
+* [`docs/design/design_blueprint.txt`](docs/design/design_blueprint.txt): the original architecture, with as-built revision notes.
+* [`docs/design/design_rationale.txt`](docs/design/design_rationale.txt): why it is built this way, and every major change of direction
+  (wrong-process retarget, flip-flop RAM, macro power, verification).
+* [`tools/tdasm/`](tools/tdasm/): the assembler and program loader, with the instruction set for both engines and example
+  programs (SPI master, I2C master read, UART echo, PS/2 keyboard to UART bridge, SWD host, SPI target, I2C target, CAN
+  node, USB low-speed receive and transmit, 10 Mbit Ethernet receive and transmit, loopback self-test). It writes the load sequence for a host and vectors cocotb can
+  replay. Written in [Axiom](https://github.com/chrispaig3/Axiom).
+* The detailed build log (every bug and measurement) is the "Build log" section of `roadmap.md`.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `lib/` | The Hardcaml RTL: engines, loader, FIFO, bit pipe, glitch filter, pin wiring (`tt_core.ml`). |
+| `bin/main.ml` | Verilog generation: writes `src/tt_um_dual.v` (and the two fallback tops into `build/`, not committed). |
+| `src/` | What LibreLane hardens: the generated top `tt_um_dual.v`, `config.json`, the SRAM blackbox stub, the Magic DRC abstract and the macro power scripts. |
+| `test/` | The Cyclesim suites and the vector/formal generators. |
+| `gl_test/` | The cocotb bench for the shipped Verilog and the gate-level netlist (CI's `gl_test` job). |
+| `formal/` | SymbiYosys proof of the FIFO. |
+| `tools/tdasm/` | The assembler and program loader. |
+| `scripts/` | Regression, Verilog generation, cocotb, formal and partial-flow runners; `maglef/` regenerates the SRAM DRC abstract; `blackbox_macro_gds.py` checks our own logic's DRC with the macro interior removed. |
+| `docs/` | `info.md` (the Tiny Tapeout datasheet page) and `design/` (architecture and rationale). |
+
+## What is verified, and how
+
+Every claim has a test that fails if the claim is false, and the tests are checked by breaking the hardware on
+purpose. Details, commands and the latest numbers: [`verification.md`](verification.md).
+
+- **Cyclesim (48 suites):** every block, and every program through the real `tt_um` pins, against independently
+  written models of the other device.
+- **cocotb on the shipped Verilog (19 tests)** with IHP's vendor SRAM model, and **on the gate-level netlist (18)**.
+- **62 injected hardware faults**, each caught by the suites.
+- **Formal:** an unbounded SymbiYosys proof of the inter-engine FIFO.
+- **An independently written 10BASE-T receiving station** grading the Ethernet transmitter at its strictest settings.
+- **Physical:** LibreLane harden and TT precheck, clean.
+- **Assembler:** every `tdasm` example assembles to exactly the hardware's own vectors.
+- **FPGA:** fit and timing at 50 MHz on a Tang Nano 20K.
+
+One command reruns all but the harden and the assembler: `scripts/run_regression.sh`.
+
+## Reproduce
+
+Prerequisites: WSL/Linux, opam (switch `hardcaml-env` with `hardcaml`,
+`ppx_hardcaml`, `dune`), `iverilog`, Docker (LibreLane runs containerized),
+Python 3.12/3.13 (or `uv`) for cocotb.
+
+```bash
+scripts/run_regression.sh    # Cyclesim suites, Verilog generation, cocotb on the Verilog
+```
+
+Hardening (about an hour) uses the same commands as the Tiny Tapeout CI
+(`TinyTapeout/tt-gds-action@ihp-cmos5l`):
+
+```bash
+git clone -b ihp-sg13cmos5l https://github.com/TinyTapeout/tt-support-tools tt
+python3 -m venv venv && source venv/bin/activate
+pip install librelane==3.1.0.dev3 -r tt/requirements.txt
+# PDK: NOT via ciel. Check out IHP-Open-PDK `dev` at the commit pinned in
+# tt-gds-action's install_sg13cmos5l.sh into $PDK_ROOT/ihp-sg13cmos5l
+export PDK_ROOT=$HOME/ttsetup/pdk_cmos5l PDK=ihp-sg13cmos5l LIBRELANE_TAG=3.1.0.dev3
+scripts/run_main.sh          # regenerates src/tt_um_dual.v
+python3 tt/tt_tool.py --create-user-config --ihp
+python3 tt/tt_tool.py --harden --ihp
+python3 tt/tt_tool.py --create-tt-submission --ihp
+```
+
+## Things worth knowing
+
+* **Self-test with nothing attached.** The 25th configuration byte is a
+  loopback mask: masked `uio` pins read the chip's own output and their pads
+  are not driven. `gl_test/selftest_vectors.json` is a complete bring-up test
+  (USB packet out through the transmit pipe and back in through the receive
+  pipe, PASS on `uio[4]`, DONE on `uio[5]`).
+* **A program that runs past its end halts.** Instruction SRAM is not cleared
+  on reset, so each engine tracks how far its program was loaded and stops
+  (pins held) at the first address past it, by fall-through or by branch
+  (`lib/halt_guard.ml`). Ending a program with an explicit halt, an edge-only
+  `wait_edge ~payload:0` on a pin that never toggles, is still the clearer
+  style.
+* **Inputs are synchronized.** Every pin passes a 2-flop synchronizer before
+  the engines see it, so programs see a pin change 2 cycles after it happens.
+* **Two engines, one pin bus.** Where µE0 and µE1 both drive a `uio` pin,
+  µE1 wins (`tt_core.ml` header documents the policy).
+* **Macro power connectivity is hand-drawn.** The SRAM's power pins sit on
+  Metal4, the top layer of this tile's PDN, so `pdngen` cannot reach them.
+  `src/pdn_macro_bridge.tcl` adds Metal3 straps and Via3 arrays; the macros
+  are placed flipped in one row (`src/config.json`). `src/*.mag` is a trimmed
+  abstract used only by Magic DRC (`scripts/maglef/`).
+* **CAN is error-passive, and only one ID drives outputs.** An error-active CAN node
+  must keep error counters, and µE1 has no registers for them, so the node never
+  sends active error frames (the standard allows this; it still ACKs only good
+  frames). On a bus that needs an error-active node, keep a conventional CAN
+  controller on it and use this one to listen, ACK and react. Only standard ID
+  0x123 drives the outputs: to use another ID, change the `br_bit` tests in µE1's
+  ID check in `tools/tdasm/examples/can_node.tds` and reload. No hardware change.
+
+## Acknowledgements
+
+* The assembler and program loader (`tools/tdasm`) is written in
+  [Axiom](https://github.com/chrispaig3/Axiom), a language by Chris Paige
+  ([@chrispaig3](https://github.com/chrispaig3)).
+* The RTL is written in [Hardcaml](https://github.com/janestreet/hardcaml) by Jane Street.
+* Hardened with the [Tiny Tapeout](https://tinytapeout.com) flow and LibreLane on IHP's open
+  [`ihp-sg13cmos5l`](https://github.com/IHP-GmbH/IHP-Open-PDK) PDK.
+
+To cite this project, use GitHub's "Cite this repository" button (from [`CITATION.cff`](CITATION.cff)).
+
+## AI Usage Disclosure
+
+Claude was used to varying degrees throughout this process, primarily for tests, documentation, extended debugging sessions, and to accelerate realignment with the correct target. The assembler and loader (`tools/tdasm`) was written by Claude, in Axiom, and verified against the hardware's own test vectors. The majority of the chip's code is human written, with AI verification and review to prevent compounding failures and facilitate a better outcome than solo execution could have produced.
