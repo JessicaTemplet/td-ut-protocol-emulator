@@ -111,6 +111,9 @@ module O = struct
     protocol_halted   : 'a;
     phys_pins_out      : 'a; [@bits 8]
     phys_pins_oe       : 'a; [@bits 8]
+    phys_pins_base     : 'a; [@bits 8] (* phys_pins_out without its falling-edge part *)
+    phys_ddr_mask      : 'a; [@bits 8]
+    phys_ddr_n         : 'a;
     protocol_pc        : 'a; [@bits 9]
     protocol_pins_out  : 'a; [@bits 8]
     protocol_pins_oe   : 'a; [@bits 8]
@@ -187,6 +190,7 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
        ; run = inputs.run
        ; pins_in = pins_sync
        ; n = table.Profile_table.O.glitch_n
+       ; min_gap = table.Profile_table.O.glitch_gap
        }).Glitch_filter.O.pins_out
   in
   let tx_push = wire 1 and tx_push_data = wire 16 and tx_pop = wire 1 in
@@ -332,6 +336,9 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
   ; protocol_halted = protocol_out.Protocol_engine.O.halted
   ; phys_pins_out = engine_out.Engine.O.pins_out
   ; phys_pins_oe = engine_out.Engine.O.pins_oe &: repeat (~:e0_shadow) 8
+  ; phys_pins_base = engine_out.Engine.O.pins_base
+  ; phys_ddr_mask = engine_out.Engine.O.ddr_mask
+  ; phys_ddr_n = engine_out.Engine.O.ddr_n
   ; protocol_pc = protocol_out.Protocol_engine.O.pc
   ; protocol_pins_out = protocol_out.Protocol_engine.O.pins_out
   ; protocol_pins_oe = protocol_out.Protocol_engine.O.pins_oe &: repeat (~:e1_shadow) 8

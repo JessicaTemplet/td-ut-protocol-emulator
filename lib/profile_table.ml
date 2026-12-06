@@ -114,6 +114,7 @@ module O = struct
     rx_id    : 'a; [@bits 2]
     tx_id    : 'a; [@bits 2]
     glitch_n : 'a; [@bits 4]
+    glitch_gap : 'a; [@bits 8]
     loopback : 'a; [@bits 8]
     shadow_mode : 'a; [@bits 8]
     e0_settle : 'a; [@bits 16]
@@ -152,6 +153,7 @@ let create (i : Signal.t I.t) =
   ; rx_id
   ; tx_id
   ; glitch_n = select profile0 15 12
+  ; glitch_gap = select profile0 127 120
   ; loopback
   ; shadow_mode = pin_byte shadow_mode_index
   ; e0_settle = settle e0_settle_index

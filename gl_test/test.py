@@ -21,7 +21,7 @@ external device on uio.
     and uE1 raises PASS. The pad is toggled by the bench and must never be
     driven.
 
-Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,shadow_deep,uart,ps2,swd,spi_target,i2c_target,can}_vectors.json
+Microcode comes from {spi,i2c,usb,usb_tx,usb_rec,eth,selftest,shadow,shadow_deep,uart,ps2,swd,spi_target,i2c_target,can,eth_tx,eth_link}_vectors.json
 (regenerate:
 scripts/run_gen_vectors.sh).
 Written to run under cocotb 1.8 and 2.x.
@@ -29,10 +29,14 @@ Written to run under cocotb 1.8 and 2.x.
 
 import json
 import os
+import zlib
+
+import tenbase_t
 
 import cocotb
+from cocotb.utils import get_sim_time
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, Edge, First, RisingEdge, Timer
 
 
 def vectors(name):
@@ -926,3 +930,285 @@ async def can_node_ack_and_outputs(dut):
             await send(1)
         assert acked == (flip is None), f"frame {ident:#x} {data}: ACK {acked}"
         assert outs() == want, f"outputs {outs():#x} after frame {ident:#x} {data}, expected {want:#x}"
+
+
+@cocotb.test()
+async def ethernet_transmit(dut):
+    """10 Mbit Ethernet transmit: one EMIT_TX run instruction sends a whole
+    frame as a Manchester line on both clock edges (manchester_tx.ml). The
+    bench records every edge on the TX pin and checks, against references
+    of its own: each edge sits on the 10 ns half-clock grid relative to the
+    frame start, mid-bit edges really fall on falling clock edges (2.5
+    clocks into a 5-clock bit, which no rising-edge register can do), the
+    complement pin is the exact inverse, and the decoded frame is the
+    preamble, the delimiter, the frame and its CRC-32 from zlib."""
+    vec = vectors("eth_tx_vectors.json")
+    tx, done = vec["pins"]["tx"], vec["pins"]["done"]
+    frame = bytes(vec["frame"])
+    want = bytes([0x55] * 7 + [0xD5]) + frame + zlib.crc32(frame).to_bytes(4, "little")
+    p = vec["period"]
+    await load_and_go(dut, vec)
+
+    def pin(k):
+        v = dut.uio_out.value
+        return (int(v) >> k) & 1 if v.is_resolvable else None
+
+    def oe(k):
+        v = dut.uio_oe.value
+        return (int(v) >> k) & 1 if v.is_resolvable else 0
+
+    # wait for the pair to be driven: the frame's first half-bit starts here
+    for _ in range(4000):
+        await RisingEdge(dut.clk)
+        if oe(tx) and oe(tx ^ 1):
+            break
+    else:
+        assert False, "TX never driven"
+    t0 = get_sim_time("ps")
+    edges = []  # (time from t0 in ps, new level)
+    level = pin(tx)
+    mismatched_pair = []
+    released_at = None
+    end = t0 + (len(want) * 8 * p + 200) * 20000
+    while get_sim_time("ps") < end:
+        await Timer(1, "ns")
+        v = pin(tx)
+        if v is None:
+            continue
+        if v != level:
+            edges.append((get_sim_time("ps") - t0, v))
+            level = v
+        if oe(tx) and oe(tx ^ 1) and pin(tx ^ 1) == v:
+            mismatched_pair.append(get_sim_time("ps") - t0)
+        if released_at is None and not oe(tx):
+            released_at = get_sim_time("ps") - t0
+    half_ps = 20000 // 2
+    # sampled every 1 ns, so an edge is seen up to 1 ns after it happens
+    off_grid = [t for t, _ in edges if min(t % half_ps, half_ps - t % half_ps) > 1000]
+    on_falling = [t for t, _ in edges if (t // half_ps) % 2 == 1]
+    # decode: a bit's second half (the bit itself) sampled 3/4 into its cell
+    bit_ps = p * 20000
+
+    def level_at(t):
+        lv = 0  # first half of the first bit (a 1) is low
+        for te, v in edges:
+            if te > t:
+                break
+            lv = v
+        return lv
+
+    bits = [level_at(k * bit_ps + (3 * bit_ps) // 4) for k in range(len(want) * 8)]
+    firsts = [level_at(k * bit_ps + bit_ps // 4) for k in range(len(want) * 8)]
+    got = bytes(sum(bits[8 * i + j] << j for j in range(8)) for i in range(len(want)))
+    dut._log.info(f"{len(edges)} edges, {len(on_falling)} on falling clock edges, "
+                  f"{len(off_grid)} off the half-clock grid; frame {'matches' if got == want else 'DIFFERS'}")
+    assert not off_grid, f"edges off the 10 ns grid: {off_grid[:5]}"
+    assert on_falling, "no edge on a falling clock edge: the half-clock path is not working"
+    assert all(f == 1 - b for f, b in zip(firsts, bits)), "a bit cell's halves are not complements"
+    assert not mismatched_pair, f"TX- is not the complement of TX at {mismatched_pair[:4]} ps"
+    assert got == want, f"decoded frame differs: {got.hex()} vs {want.hex()}"
+    for _ in range(40 * p):
+        await RisingEdge(dut.clk)
+    assert oe(done) and pin(done) == 1, "the program did not end the frame (TP_IDL, release, done)"
+    assert not (oe(tx) or oe(tx ^ 1)), "TX pins not released after the frame"
+    # TP_IDL: after the last bit the line stays high (TX- low) until the
+    # program lets go: no edge for at least 250 ns after the frame
+    frame_end = len(want) * 8 * bit_ps
+    after = [t for t, _ in edges if t > frame_end]
+    assert level_at(frame_end + 1000) == 1, "the line is not high after the frame (TP_IDL)"
+    assert not after or after[0] - frame_end >= 250_000, (
+        f"TP_IDL lasted only {(after[0] - frame_end) / 1000} ns")
+    # the independent receiving station (tenbase_t.py) decodes the same line
+    # with its own edge-timing receiver: delimiter, FCS, crossings on the
+    # half-bit grid within 5.5 ns, TP_IDL; the pair is driven from t0 (the
+    # first half of a 1 is low) until the program releases it
+    assert released_at is not None, "TX never released"
+    # (releasing a pin also clears its output bit, in the same instant: that
+    # is not a level on the wire, so the line stops at the release)
+    line = [(0, -1)] + [(t, 1 if v else -1) for t, v in edges if t < released_at] + [(released_at, 0)]
+    r = tenbase_t.decode_frame(line)
+    dut._log.info(f"receiving station: {'accepted' if r['ok'] else r['errors']}"
+                  + (f", worst crossing {r['jitter_ps'] / 1000} ns off the grid, TP_IDL {r['tp_idl_ps'] / 1000} ns"
+                     if r["ok"] else ""))
+    assert r["ok"] and r["frame"] == frame, f"the receiving station rejected the frame: {r['errors']}"
+
+
+GATES = os.environ.get("GATES") == "yes"
+
+
+@cocotb.test()
+async def ethernet_link_pulses(dut):
+    """A 10BASE-T link: link pulses while idle, frames on SEND (the program
+    in eth_link_vectors.json, test_tt_um_dual_eth_link.ml). Pin changes are
+    timed exactly (an Edge trigger on uio_out), so: every link pulse is
+    100 ns high with TX- low; the line is at zero between them; pulses
+    16 ms apart; a frame on SEND, decoded against zlib.crc32, with TP_IDL
+    at least 250 ns; SENT and the 16 ms count restarting after it. The
+    whole line also goes through tenbase_t.py, an independent receiving
+    station, here with the most lenient link-up count (2 pulses).
+    The RTL run uses the real timing (prescale 255, 16 ms). Gate level is
+    too slow for 40 ms of simulated time, so there the same program words
+    load with prescale 3 (the timer tick 4 clocks instead of 256, the slots
+    64x shorter); pulse width, frame and TP_IDL do not depend on the
+    prescale and are checked exactly as at RTL."""
+    await link_run(dut, prescale=3 if GATES else None, lc_max=2, pulses_first=2)
+
+
+@cocotb.test(skip=GATES)
+async def ethernet_link_strict_partner(dut):
+    """The same link against the strictest partner tenbase_t.py models: it
+    only comes up after 10 pulses each 7 to 25 ms after the last, will not
+    come up on data, and drops frames sent before. Run with prescale 3
+    (spacing 64x shorter, the partner's timers scaled to match) so 11
+    pulses fit in RTL time; skipped at gate level for the same reason."""
+    await link_run(dut, prescale=3, lc_max=tenbase_t.LC_MAX, pulses_first=tenbase_t.LC_MAX + 1)
+
+
+async def link_run(dut, prescale, lc_max, pulses_first):
+    # first, the receiving station must reject what it is there to catch
+    broken = [name for name, ok in tenbase_t.self_test() if not ok]
+    assert not broken, f"tenbase_t.py self-test failed: {broken}"
+    vec = dict(vectors("eth_link_vectors.json"))
+    gates = prescale is not None
+    if gates:
+        vec["prescale"] = prescale
+    tick_ps = (vec["prescale"] + 1) * 20000
+    interval_ps = vec["slots"] * vec["slot_ticks"] * tick_ps
+    pins = vec["pins"]
+    tx, sent, send = pins["tx"], pins["sent"], pins["send"]
+    p = vec["period"]
+    frame = bytes(vec["frame"])
+    want = bytes([0x55] * 7 + [0xD5]) + frame + zlib.crc32(frame).to_bytes(4, "little")
+    bit_ps = p * 20000
+    frame_ps = len(want) * 8 * bit_ps
+    step_ps = 2_000_000 if gates else 100_000_000  # how often the bench looks
+    await load_and_go(dut, vec)
+
+    def val(sig):
+        v = sig.value
+        return int(v) if v.is_resolvable else None
+
+    events = []  # (time ps, uio_out, uio_oe), every change
+
+    async def watch():
+        last = None
+        while True:
+            await First(Edge(dut.uio_out), Edge(dut.uio_oe))
+            await Timer(1, "ps")  # let both settle in this time step
+            now = (val(dut.uio_out), val(dut.uio_oe))
+            if None in now or now == last:
+                continue
+            events.append((get_sim_time("ps"), now[0], now[1]))
+            last = now
+
+    watcher = cocotb.start_soon(watch())
+
+    def bit(x, k):
+        return (x >> k) & 1
+
+    def pulses():
+        """(start, width, ok) of each lone TX+ high. Inside a frame the line
+        changes again within a bit; after a link pulse it stays low."""
+        out = []
+        for k, (t, o, e) in enumerate(events[:-1]):
+            t2, o2, _ = events[k + 1]
+            quiet = k + 2 >= len(events) or events[k + 2][0] - t2 >= 1_000_000
+            if bit(o, tx) and not bit(o2, tx) and quiet and t2 - t <= 200_000:
+                ok = t2 - t == 100_000 and bit(o, tx ^ 1) == 0 and bit(e, tx) and bit(e, tx ^ 1)
+                out.append((t, t2 - t, ok))
+        return out
+
+    async def until(cond, limit_ps):
+        end = get_sim_time("ps") + limit_ps
+        while not cond():
+            assert get_sim_time("ps") < end, "timed out"
+            await Timer(step_ps, "ps")
+
+    def high(k):
+        return bool(events) and bit(events[-1][1], k) and bit(events[-1][2], k)
+
+    await until(lambda: len(pulses()) >= pulses_first, (pulses_first + 1) * interval_ps)
+    await Timer(interval_ps // 4, "ps")
+    send_t = get_sim_time("ps")
+    n_ev = len(events)
+    dut.uio_in.value = 1 << send
+    await until(lambda: high(sent), interval_ps // 8 + frame_ps + 4 * step_ps)
+    frame_events = events[n_ev:]
+    dut.uio_in.value = 0
+    drop_t = get_sim_time("ps")
+    await until(lambda: not high(sent), interval_ps // 16 + 4 * step_ps)  # at the next slot check
+    n_pulses = len(pulses())
+    await until(lambda: len(pulses()) > n_pulses, 2 * interval_ps)
+    watcher.kill()
+
+    ps = pulses()
+    dut._log.info(f"pulses at (us): {[round(t / 1e6, 2) for t, _, _ in ps]}")
+    assert len(ps) >= 3 and all(ok for _, _, ok in ps), \
+        "a link pulse not exactly 100 ns, TX- not low, or a pin not driven"
+    # from the first pulse to SEND, whenever TX+ is low the pair is at zero
+    idle = [(o, e) for t, o, e in events if ps[0][0] <= t < send_t and not bit(o, tx)]
+    assert idle and all(bit(e, tx) and bit(e, tx ^ 1) and bit(o, tx ^ 1) == 0 for o, e in idle), \
+        "the pair is not driven, or TX- is high, while idle"
+    gap = ps[1][0] - ps[0][0]
+    assert abs(gap - interval_ps) < interval_ps // 100, f"pulse spacing {gap / 1e9:.3f} ms"
+    if not gates:
+        assert 8e9 <= gap <= 24e9, f"pulse spacing {gap / 1e9:.3f} ms outside 16 +-8 ms"
+
+    # the frame: TX+ edges between SEND and SENT
+    txe = []
+    level = 0
+    for t, o, _ in frame_events:
+        if bit(o, tx) != level:
+            level = bit(o, tx)
+            txe.append((t, level))
+    t0 = txe[0][0] - bit_ps // 2  # the first bit (a 1) rises mid-cell from idle low
+    edges = [(t - t0, v) for t, v in txe]
+    assert t0 - send_t < interval_ps // 16 + 100 * 20000, "the frame started late"
+
+    def level_at(t):
+        lv = 0
+        for te, v in edges:
+            if te > t:
+                break
+            lv = v
+        return lv
+
+    half_ps = 10000
+    off_grid = [t for t, _ in edges if t % half_ps]
+    assert not off_grid, f"edges off the 10 ns grid: {off_grid[:5]}"
+    bits = [level_at(k * bit_ps + (3 * bit_ps) // 4) for k in range(len(want) * 8)]
+    firsts = [level_at(k * bit_ps + bit_ps // 4) for k in range(len(want) * 8)]
+    got = bytes(sum(bits[8 * i + j] << j for j in range(8)) for i in range(len(want)))
+    assert all(f == 1 - b for f, b in zip(firsts, bits)), "a bit cell's halves are not complements"
+    assert got == want, f"decoded frame differs: {got.hex()} vs {want.hex()}"
+    frame_end = len(want) * 8 * bit_ps
+    drop = [t for t, v in edges if t > frame_end and v == 0]
+    last_rise = max(t for t, v in edges if t <= frame_end and v == 1)
+    assert drop and drop[0] - last_rise >= 250_000, "TP_IDL shorter than 250 ns"
+    dut._log.info(f"frame matches; TP_IDL {(drop[0] - frame_end) / 1000} ns after the last bit, "
+                  f"{(drop[0] - last_rise) / 1000} ns after the last rising edge")
+    # the 16 ms count restarts at the start of TP_IDL
+    after = [t for t, _, _ in ps if t > t0 + frame_end]
+    assert after, "no link pulse after the frame"
+    g = after[0] - (t0 + frame_end)
+    assert abs(g - interval_ps) < interval_ps // 100, f"TP_IDL to next pulse {g / 1e9:.3f} ms"
+
+    # the independent receiving station: the whole line, as a differential level
+    line, prev = [], None
+    for t, o, e in events:
+        lv = (bit(o, tx) & bit(e, tx)) - (bit(o, tx ^ 1) & bit(e, tx ^ 1))
+        if lv != prev:
+            line.append((t, lv))
+            prev = lv
+    scale = interval_ps / (16 * tenbase_t.MS)
+    st = tenbase_t.Station(scale=scale, lc_max=lc_max).feed(line)
+    dut._log.info(f"receiving station (lc_max {lc_max}, timers x{scale:g}): link "
+                  f"{'up' if st.link else 'down'} at {st.link_up_at}, {len(st.frames)} frame(s) accepted, "
+                  f"{len(st.dropped)} dropped, problems {st.bad}, transmitter rule breaks {st.tx_violations}")
+    assert not st.bad, f"the receiving station found: {st.bad}"
+    assert not st.tx_violations, f"link pulse timing: {st.tx_violations}"
+    assert st.link and not st.dropped and len(st.frames) == 1, "the station did not accept the frame"
+    r = st.frames[0][1]
+    assert r["frame"] == frame, "the station decoded a different frame"
+    dut._log.info(f"station: frame accepted, worst zero crossing {r['jitter_ps'] / 1000} ns off the "
+                  f"half-bit grid, TP_IDL {r['tp_idl_ps'] / 1000} ns")

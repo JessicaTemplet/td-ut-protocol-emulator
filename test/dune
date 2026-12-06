@@ -238,3 +238,13 @@
  (name test_tt_um_dual_can)
  (modules test_tt_um_dual_can)
  (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_eth_tx)
+ (modules test_tt_um_dual_eth_tx)
+ (libraries hardcaml tt_core))
+
+(executable
+ (name test_tt_um_dual_eth_link)
+ (modules test_tt_um_dual_eth_link)
+ (libraries hardcaml tt_core))

@@ -34,7 +34,7 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
 | 3 | Early synthesis pass | **Done, and it changed the project** | Found instruction RAM inferred as ~16,000 flip-flops (118,642 cells, ~5x over budget); fixed with the hard SRAM macro. Also uncovered the wrong-process problem (see below). Final: 1,926 standard cells + 4 macros. |
 | 4 | SPI, then I2C microcode | **Done** | Both run in Cyclesim, through the real `tt_um_dual` pins, and on the shipped Verilog + hardened netlist in cocotb. I2C uses the open-drain pin path. |
 | 5 | Formal verification of the FIFO | **Done for the FIFO** | SymbiYosys unbounded proof (PDR) of order/flags/drop semantics and pop-/push-liveness, with covers; plus a bounded-exhaustive check of all 4^10 sequences. System-level "no deadlock" across both engines is directed simulation on top of the proved FIFO contract. |
-| 6 | Hardware NRZI / bit-stuffing / CRC, then glitch filter | **Done** | `lib/bitpipe.ml`: one configurable unit, one `PIPE_BIT` instruction per bit (USB low speed and CAN are two configurations); `lib/glitch_filter.ml`: N-consecutive-samples filter. Checked against an independent transmitter, real USB vectors (SETUP token, GET_DESCRIPTOR CRC16), 300 random USB packets, 300 random CAN frames, all single-bit corruptions. Windowed interval validation (the blueprint's second filter stage) is not built. |
+| 6 | Hardware NRZI / bit-stuffing / CRC, then glitch filter | **Done** | `lib/bitpipe.ml`: one configurable unit, one `PIPE_BIT` instruction per bit (USB low speed and CAN are two configurations); `lib/glitch_filter.ml`: N-consecutive-samples filter. Checked against an independent transmitter, real USB vectors (SETUP token, GET_DESCRIPTOR CRC16), 300 random USB packets, 300 random CAN frames, all single-bit corruptions. Second stage (interval check, `min_gap` in profile byte 15) added later, see Build log section 19. |
 | 7 | Demonstrate one high-speed protocol (USB low-speed or CAN) | **Done (USB low speed, receive)** | A four-instruction loop receives USB low-speed packets on the dual-engine core, through the real pins and in cocotb on the shipped Verilog. The same program keeps up down to 8 cycles per bit (6.25 Mbit/s at 50 MHz). No transmit path and no per-edge resync yet. |
 | 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. |
 | 9 | Freeze the tape-out target | **Done** | `tt_um_dual`. `tt_um_logic` and `tt_um_system` are still generated as tested fallbacks. |
@@ -78,7 +78,8 @@ to 11 and Build log sections 9 to 12. The last hardened numbers below are from b
   reading DPIDR. See Build log section 18.
 - Done since (programs only, nothing to re-harden): the chip as an SPI target, an I2C target and a CAN node. See
   Build log section 18.
-- Not built: windowed interval validation (the glitch filter's second stage) and Ethernet transmit.
+- Done since (RTL change, re-hardened): 10 Mbit Ethernet transmit and the glitch filter's interval check. See
+  Build log section 19.
 
 Sequencing: A first so a valid entry exists; then C (it is the novelty claim, and the gate budget has room for it);
 B items as time allows. Each step in B and C ends with the full loop: regression, harden, precheck, gate-level bench.
@@ -730,7 +731,131 @@ Cyclesim suite against an independent device model in the bench, a cocotb test o
 - `test/gen_vectors.ml` holds verbatim copies of the six programs (each test exe is self-contained);
   `scripts/check_vector_copies.sh`, run by the regression, fails if a copy no longer matches its test.
 
-## 19. Practical notes
+## 19. 10 Mbit Ethernet transmit and the glitch filter's interval check
+
+RTL change: `src/tt_um_dual.v` is regenerated and the design is hardened again (numbers below). The two items the
+blueprint listed and the first build left out.
+
+- **Manchester transmit** (`lib/manchester_tx.ml`, started by `emit_tx P diff run`, EMIT_TX payload bit 3). One µE0
+  instruction sends the whole frame. Each bit is taken from the transmit pipe (µE1 pushes the bytes, the pipe runs the
+  CRC-32 from the profile and appends it when µE1's last byte is out), and the unit drives P half-cycles of ~bit then P
+  of bit, where P is the profile's bit period (bytes 18-19). At the end it holds the line high with the pair
+  complemented (TP_IDL), on both pins in the same cycle; the program decides how long to hold it and releases the pins.
+  If µE1 has no byte ready when one is due, the frame stops and flag 3 (`tx_underrun`) is set.
+  - Why both clock edges: 10 Mbit/s at 50 MHz is 5 clocks a bit, so the mid-bit edge is due 2.5 clocks in. A
+    rising-edge-only output would put it 10 ns early or late before any other jitter. The UNH-IOL 10BASE-T MAU tests
+    allow zero crossings +-11 ns from the half-bit grid with the twisted-pair model and +-20 ns without (tests 14.1.10,
+    14.1.11); TI's 10BASE-Te guidance is +-5.5 ns and +-8 ns (SNLA266B 3.3.2.3, 3.3.2.4). 10 ns is outside TI's numbers
+    and uses almost all of UNH's +-11 ns, leaving nothing for the pads, the driver and the cable. The output is an XOR pair: q_p on the rising edge, q_n on the falling edge,
+    pin = q_p xor q_n, which gives a 10 ns grid without a clock multiplexer on the pad path.
+  - Checked in Cyclesim (`test_tt_um_dual_eth_tx`, 16 checks): the line sampled per half cycle, every bit cell against
+    an independent decoder, the frame against a bench CRC-32 (itself checked on "123456789"), at P = 4, 5 and 7; one
+    instruction lasting exactly P clocks per bit; pins released before the frame; TP_IDL after it; a profile without a
+    CRC; underrun after 10 bytes. Cyclesim ignores falling edges, so the half-cycle level is read from the unit's next
+    values; the real falling-edge register is checked in cocotb.
+  - Checked in cocotb on the Verilog (`ethernet_transmit` in `gl_test/test.py`): edges recorded at 1 ns resolution.
+    Every TX edge lies on the 10 ns grid, the mid-bit edges really are on falling clock edges (576 of 880), TX- is the
+    exact complement of TX throughout, and the decoded frame matches `zlib.crc32`.
+  - Found by cocotb, not Cyclesim: the first version ended the frame by releasing the program's `emit_state` lines one
+    pin at a time, so for 40 ns TX- was not the complement of TX. The unit now ends the frame on both pins at once.
+  - Found by the link-pulse program below, after the first harden of this section had started (it was stopped): one
+    clock after the frame, TX went low and TX- high, so TP_IDL was a 20 ns blip followed by a negative line. EMIT_TX
+    shares its opcode with EMIT_STATE, and when the run instruction advanced, the generic emit path latched the
+    transmit pipe's idle line bit into TX and its complement into TX-. The suites had checked the first cycle after
+    the frame and that TX- stayed the complement, both true. Fixed by keeping a run's pins out of that path; the eth_tx
+    suite now checks TX high and TX- low for every cycle of the hold, cocotb checks no edge for 250 ns after the last
+    bit, and a mutation puts the bug back (caught).
+- **Glitch filter interval check** (`lib/glitch_filter.ml`, `min_gap` in profile 0 byte 15, which was reserved).
+  The first stage needs a change to hold n clocks; the second refuses a change until the accepted level has held
+  `min_gap` clocks. A bounce right after a real edge is removed without delaying the edge itself. The counter
+  saturates at 255; with n = 0 and min_gap = 0 the filter is a pure bypass as before.
+  - Checked (`test_glitch_filter`, 22 checks): with gap 16 and n 1 a bounce 8 clocks after the edge never appears and
+    the real edge is not delayed; controls show the same ringing as two extra edges with gap 0, getting through a
+    stability filter of 5, and only rejected by a stability filter of 6 at the cost of delaying every edge 6 clocks; an
+    early change that stays is taken as soon as the gap is up; 7 random runs (3000 clocks, all 8 pins, n and gap from
+    0/0 to 15/255) match an independent model.
+- Mutations: 11 added to `scripts/run_tx_mutation_test.sh` (62 in all): the interval check ignored, not restarted
+  by a change, or one clock short; the bypass ignoring ; Manchester polarity inverted; the mid-bit edge half
+  a clock late; a bit cell one clock long; the CRC never appended; underrun never flagged; the instruction not waiting
+  for the frame; the generic emit path overwriting TP_IDL. All 11 are caught. Not mutated: the falling-edge register (Cyclesim cannot see it; the cocotb grid
+  and falling-edge checks are what cover it).
+- **A 10BASE-T link: link pulses while idle** (`test_tt_um_dual_eth_link`, `eth_link.tds`; programs only). A port
+  with nothing to send still sends a link pulse, one positive pulse of about 100 ns, every 16 ms +-8 ms, or the link
+  partner reports the link down. The program idles with TX+ and TX- both driven low, sends the pulse as `emit` lines
+  (5 clocks, exactly 100 ns), and counts the 16 ms as 16 timed waits of 195 ticks at prescale 255 (a tick is 256
+  clocks). Loop A checks SEND (uio 5) after each wait, so a frame waits at most about 1 ms. On SEND it sends the frame
+  with one `emit_tx run`, holds TP_IDL for 300 ns and raises SENT. The 16 ms count starts again at TP_IDL, in loop B,
+  which has the same timing but waits for SEND to drop and then hands back to loop A at the same slot. µE1 pushes the
+  frame each time SEND goes high. 151 µE0 words, 71 µE1 words.
+  - The first version had one loop and waited for SEND to drop in a tight loop after the frame, with no pulses. The
+    UNH-IOL tests measure 16 ms +-8 ms from the start of TP_IDL to the next pulse (test 14.1.1), so a host holding SEND
+    for more than about 8 ms would have broken the link. Loop B fixes that; the suite now holds SEND for 20 ms after
+    the second frame and checks a pulse arrives meanwhile.
+  - Checked in Cyclesim against the eth_tx references (3.6 million clocks, about 2 minutes): 5 pulses, each exactly 5
+    clocks with TX- low and both pins driven; the pair at zero between pulses and frames; pulse to pulse 15.97 ms;
+    TP_IDL to the next pulse 15.97 ms; no pulse during a frame; two frames, both decoding with the right CRC-32, SEND to
+    frame start under 1.1 ms; TP_IDL 300 ns after the last bit; a pulse while SEND is still held; SENT down within
+    1 ms of SEND dropping; no underrun.
+  - In cocotb on the Verilog, with exact edge times from an `Edge` trigger: every pulse 100 ns, the pair at zero
+    between pulses, the spacing, the frame (on the 10 ns grid, against `zlib.crc32`), TP_IDL, and the count
+    restarting at TP_IDL. At RTL it runs the real 16 ms; gate level cannot simulate 40 ms in reasonable time, so there
+    the same program words load with prescale 3 (slots 64 times shorter). Pulse width, frame and TP_IDL do not depend
+    on the prescale and are checked exactly as at RTL; the load checksum does not cover the prescale byte.
+- **An independent receiving station** (`gl_test/tenbase_t.py`). Without an FPGA or silicon there is no real link
+  partner, so the cocotb benches pass the recorded line to a model of one, written from the published test limits and
+  sharing nothing with the transmitter or the benches' own decoders. Where the standard allows a range it takes the
+  strictest end: link pulses accepted only 7 to 25 ms apart (link_test_min may be 2 to 7 ms, link_test_max 25 to
+  150 ms), 10 of them before the link comes up (lc_max may be 2 to 10), the link lost after 50 ms of silence (50 to
+  150 ms), and, like an auto-negotiating partner, no link from data alone, so frames sent early are dropped (UNH-IOL
+  tests 14.3.1 to 14.3.4 and 14.3.6). Its receiver has no sample clock: it times the zero crossings (a crossing
+  more than 3/4 bit after the last mid-bit one is the next mid-bit crossing), locks on the preamble, finds the
+  delimiter, and checks the FCS by the CRC-32 residue, whole bytes, frame length, every crossing within +-5.5 ns of
+  the half-bit grid (TI's tighter figure), the transmitter's 16 ms +-8 ms rule, and TP_IDL positive for at least
+  250 ns from the last rising edge, then zero, never negative. The 250 ns is my reading of the standard's TP_IDL
+  template (Figure 14-10), not a number either source states in text.
+  - It checks itself first, on lines from its own encoder (11 cases): 10 pulses bring the link up and 9 do not;
+    pulses 30 ms or 5 ms apart never do; 60 ms of silence drops it; a flipped bit, rising mid-bit edges 10 ns late
+    (what a rising-edge-only output would do), TP_IDL turning negative (this chip's bug above), TP_IDL of 150 ns and
+    a frame with extra bits are each rejected; pulses 30 ms apart break the transmitter rule.
+  - On the Verilog (RTL): `ethernet_transmit`'s frame is accepted, worst zero crossing 0 ns off the grid (the bench
+    samples every 1 ns), TP_IDL 430 ns (the eth_tx program holds 3 bit times before releasing the pins);
+    `ethernet_link_pulses` (real 16 ms timing, the lenient count of 2) and `ethernet_link_strict_partner` (prescale 3,
+    timers scaled to match, the strict count of 10: link up after the 10th pulse) each have the frame accepted, 0 ns
+    off the grid, TP_IDL 350 ns from the last rising edge, no transmitter rule broken. The strict test needs 11 pulses
+    and is skipped at gate level; the gate-level run checks the same program with the lenient count.
+- `tdasm`: the `run` flag on `emit_tx`, the `tx_underrun` flag name, `examples/eth_tx.tds` and `examples/eth_link.tds`,
+  which assemble to exactly `gl_test/eth_tx_vectors.json` and `gl_test/eth_link_vectors.json`.
+- Slow-corner timing fix: the first 8x4 harden with the transmitter missed setup at the slow corner
+  (`nom_slow_1p08V_125C`) by 0.195 ns, 4 endpoints, all from `q_n` (the falling-edge register) to `uo_out` through
+  the debug mirror; `uio_out` passed with +0.26 ns. `q_n` launches on the falling edge, so it gets half a clock
+  (10 ns) less TT's 4 ns output delay, and its XOR sat in front of the pin muxes. Every pin is now
+  `base ^ (mask & q_n)`, with `base` and `mask` built from rising-edge logic only and the XOR the last gate before
+  the pad. It is the same logic, and the full regression (48 suites, 62 of 62 mutations, cocotb 19 of 19, vectors,
+  formal) passed on it before the re-harden.
+- Harden at 8x4 (after the fix, 50 MHz, all three corners): Magic DRC 0, route DRC 0, LVS clean (circuits match
+  uniquely), antenna 0, no max slew/cap violations, no setup or hold violations. Worst setup slack +0.525 ns slow,
+  +2.413 typical, +3.515 fast; worst hold +0.582 slow, +0.248 typical, +0.061 fast. The worst setup path is now
+  `q_n` to `uio_out[6]`, so the falling-edge half, not the clock recovery, sets the margin (it was +2.20 ns before
+  Ethernet transmit). Utilization 43.9%, 26,161 standard cells (6,978 repair buffers), 2,578 flops, 6 macros,
+  10.8 mW. TT precheck passes on the 8x4 template.
+- Gate level: the cocotb bench on the hardened netlist (`tt_submission/tt_um_dual.v`, six SRAM macros on the
+  vendor model) passes 18 of 18, with `ethernet_link_strict_partner` skipped as planned (`scripts/run_gl_test.sh
+  gates`, about 71 minutes).
+- Not covered: TX+/TX- need an off-chip line driver and transformer, as for receive, and nothing here has been
+  connected to a real 10BASE-T partner; the receiving station above is a model, and it says nothing about amplitude,
+  the pulse template's shape, the pads or the cable. A real partner needs an FPGA build of `src/tt_um_dual.v` or the
+  silicon. I checked the FPGA route as far as it goes without a board: the shipped Verilog, with the six SRAMs
+  swapped for block RAM (a clean swap, since the byte mask is tied to all ones), synthesizes with yosys and places
+  and routes with nextpnr on the Tang Nano 20K's GW2AR-18 at 30% of the LUTs, 16% of the flip-flops and 6 of 46
+  block RAMs, and meets 50 MHz on three seeds (`scripts/run_fpga_timing.sh`: 74.7, 74.8 and 76.0 MHz; an earlier
+  build of the same Verilog from a scratch directory gave 62.1 to 75.9 MHz, so I'd only count on about 60 MHz). Those
+  are nextpnr's open-source Gowin
+  timing models, with arbitrary pins and no PLL yet (the board has a 27 MHz oscillator); if 50 MHz cannot be made
+  exactly, 40 MHz with 4 clocks per bit still gives exact 10 Mbit/s. Auto-negotiation (fast link pulse bursts) is not
+  sent; a 10BASE-T-only port does not need it, and a partner that auto-negotiates falls back to 10BASE-T on seeing
+  normal link pulses (parallel detection).
+
+## 20. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.

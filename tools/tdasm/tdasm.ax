@@ -466,6 +466,8 @@
           1
         (strEq t "diff")
           4
+        (strEq t "run")
+          8
         0)
     (|| (strEq m "tx_push") (strEq m "tx_echo"))
       (if (strEq t "last")
@@ -516,7 +518,7 @@
   })
 
 ; A flag number for br_flag / br_noflag: 0..7, `tx_more` (0),
-; `rec_overrun` (1) or `rx_lost` (2).
+; `rec_overrun` (1), `rx_lost` (2) or `tx_underrun` (3).
 ;@axiom:effect(io)
 (:: flagOperand (-> Asm Int (Vec String) Int Int))
 (fn (flagOperand a lineNo ts i)
@@ -526,6 +528,8 @@
       1
     (&& (< i (vecLen ts)) (strEq (tok ts i) "rx_lost"))
       2
+    (&& (< i (vecLen ts)) (strEq (tok ts i) "tx_underrun"))
+      3
     (operand a lineNo ts i "flag" 7)))
 
 ; uE0 (phys) instruction word, or -1 when the mnemonic is unknown.
