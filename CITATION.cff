@@ -7,8 +7,10 @@ abstract: >-
   microcode engines (physical layer and protocol layer) coupled by a
   backpressured FIFO, with a generic hardware bit pipe (NRZI, bit stuffing,
   CRC) for receive and transmit, a glitch filter and digital bit-clock
-  recovery. UART, SPI, I2C, USB low-speed and 10 Mbit Ethernet receive run as
-  programs loaded over the pins. RTL in Hardcaml; assembler and loader in Axiom.
+  recovery. Thirteen programs loaded over the pins cover SPI and I2C (master
+  and target), UART, PS/2, SWD, CAN, USB low speed and 10 Mbit Ethernet
+  (receive and transmit, with 10BASE-T link pulses), and Shadow mode runs the
+  same program as a checker against a real device. RTL in Hardcaml; assembler and loader in Axiom.
 authors:
   - family-names: Templet
     given-names: Jessica

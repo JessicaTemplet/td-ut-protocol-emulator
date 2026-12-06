@@ -1,4 +1,4 @@
-# Roadmap: TD-µT protocol emulator (Tiny Tapeout, IHP CMOS5L)
+# Build log: TD-µT protocol emulator (Tiny Tapeout, IHP CMOS5L)
 
 ## Current status (2026-12-06)
 
@@ -198,7 +198,7 @@ use the real SRAM macro, not the flip-flop fallback. The 118,642-cell run is kep
 - **Cyclesim cannot simulate the macro.** `Instantiation` is always scheduled as a combinational primitive, so
   the `next_pc` feedback through the macro reads as an unbroken zero-delay loop ("Combinational loop") and broke 12 of
   14 suites. Fix: every layer keeps `create` (behavioral `Ram.create`, what every test uses) and gains `create_asic`
-  (`Sram.create_512x16`, used only by `src/main.ml` to generate the shipped Verilog). Both wrap one shared
+  (`Sram.create_512x16`, used only by `bin/main.ml` to generate the shipped Verilog). Both wrap one shared
   `create_generic`. This leaves a verification gap, closed later by the cocotb bench on the shipped Verilog (section 6).
 - Yosys cannot parse the vendor model's SDF-style `$setuphold` timing checks. Fix: a hand-written `(* blackbox *)` stub
   with only the port list (`src/RM_IHPSG13_1P_512x8_c3_bm_bist_blackbox.v`), standard for synthesis.
@@ -371,7 +371,7 @@ pins and loader, and later in cocotb on the shipped Verilog and the hardened net
 
 ## 9. Transmit path and runtime profile table
 
-Started from `design_note_tx_clock_recovery.md`; the reasons and alternatives are in `docs/design/design_rationale.txt`,
+Started from `docs/design/design_note_tx_clock_recovery.md` (the proposal as written, before any of it was built); the reasons and alternatives are in `docs/design/design_rationale.txt`,
 Deviation 8.
 
 - `lib/profile_table.ml`: four 16-byte bit-pipe profiles (profile p byte k at config index 32p + k, so the original 9

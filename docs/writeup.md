@@ -295,7 +295,7 @@ doesn't care who wrote it either.
 
 - [`verification.md`](../verification.md): every check, its command and the latest results.
 - [`readme.md`](../readme.md): the map of the repository.
-- [`roadmap.md`](../roadmap.md): the current status, then the build log with every bug and measurement.
+- [`build_log.md`](../build_log.md): the current status, then every bug, dead end and measurement, oldest first.
 - [`docs/design/design_rationale.txt`](design/design_rationale.txt): why it's built this way, and every change of
   direction.
 - [`tools/tdasm/`](../tools/tdasm/): the instruction set, the assembler and the example programs.

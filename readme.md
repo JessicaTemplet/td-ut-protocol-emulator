@@ -57,15 +57,17 @@ PLL, not a prototype.
 
 * [`docs/writeup.md`](docs/writeup.md): the contest write-up.
 * [`verification.md`](verification.md): every check, its command and the latest results.
-* [`roadmap.md`](roadmap.md): where the project stands, the original plan item by item, and what remains.
+* [`build_log.md`](build_log.md): where the project stands, the original plan item by item, then the build log itself
+  (every bug, dead end and measurement, oldest first).
 * [`docs/design/design_blueprint.txt`](docs/design/design_blueprint.txt): the original architecture, with as-built revision notes.
 * [`docs/design/design_rationale.txt`](docs/design/design_rationale.txt): why it is built this way, and every major change of direction
   (wrong-process retarget, flip-flop RAM, macro power, verification).
+* [`docs/design/design_note_tx_clock_recovery.md`](docs/design/design_note_tx_clock_recovery.md): the October proposal for
+  the transmit path, clock recovery, link health and Ethernet receive, kept as written before any of it was built.
 * [`tools/tdasm/`](tools/tdasm/): the assembler and program loader, with the instruction set for both engines and example
   programs (SPI master, I2C master read, UART echo, PS/2 keyboard to UART bridge, SWD host, SPI target, I2C target, CAN
   node, USB low-speed receive and transmit, 10 Mbit Ethernet receive and transmit, loopback self-test). It writes the load sequence for a host and vectors cocotb can
   replay. Written in [Axiom](https://github.com/chrispaig3/Axiom).
-* The detailed build log (every bug and measurement) is the "Build log" section of `roadmap.md`.
 
 ## Repository layout
 
@@ -77,9 +79,10 @@ PLL, not a prototype.
 | `test/` | The Cyclesim suites and the vector/formal generators. |
 | `gl_test/` | The cocotb bench for the shipped Verilog and the gate-level netlist (CI's `gl_test` job). |
 | `formal/` | SymbiYosys proof of the FIFO. |
+| `fpga/` | FPGA fit-and-timing check for the Tang Nano 20K: a block-RAM stand-in for the SRAM macro, a top-level wrapper and pin constraints (`scripts/run_fpga_timing.sh`). |
 | `tools/tdasm/` | The assembler and program loader. |
 | `scripts/` | Regression, Verilog generation, cocotb, formal and partial-flow runners; `maglef/` regenerates the SRAM DRC abstract; `blackbox_macro_gds.py` checks our own logic's DRC with the macro interior removed. |
-| `docs/` | `info.md` (the Tiny Tapeout datasheet page) and `design/` (architecture and rationale). |
+| `docs/` | `writeup.md` (the contest write-up), `info.md` (the Tiny Tapeout datasheet page) and `design/` (architecture, rationale and the October design note). |
 
 ## What is verified, and how
 

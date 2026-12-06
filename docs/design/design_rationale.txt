@@ -200,7 +200,7 @@ headroom is about 4x.
 
 **What this does not claim.**
 - Receive only. There is no transmit path: `EMIT_STATE` drives a compile-time bit, so hardware stuffing / NRZI / CRC on transmit
-  needs the output shift-register opcode noted in `roadmap.md`.
+  needs the output shift-register opcode noted in `build_log.md`.
 - No per-edge resynchronisation. Sampling free-runs from the SYNC edge on a timer, so the test bit period is an exact integer
   number of clocks (32 cycles per bit, i.e. USB low speed at a 48 MHz clock); a real 1.5% tolerant link at 50 MHz would need a
   resync feature. [Since built: bit-clock recovery, Deviation 9, tracks a sender 1.5% off.]
@@ -226,7 +226,7 @@ a table of profiles that both engines can switch and rewrite while running.
 - **Runtime data**: µE1 decides what is sent. `TX_PUSH` pushes an immediate byte and `TX_ECHO` the byte it last popped into a
   second `Shadow_fifo` instance, each with a `last` flag; µE0's transmit pipe pops it. Reusing the FIFO module means the
   unbounded formal proof and the bounded-exhaustive check cover the TX FIFO unchanged. This closes the "EMIT_STATE drives a
-  compile-time bit" limitation (ROADMAP B, "runtime-data output").
+  compile-time bit" limitation (`build_log.md` remaining work B, "runtime-data output").
 - **Profile table** (`lib/profile_table.ml`): four 16-byte profiles (framing, stuffing, CRC up to 32 bits). The receive and the
   transmit pipe each have their own pointer. µE0's `PIPE_CTRL` and µE1's `PROFILE` move them in one instruction; µE1's
   `CFG_WR` writes a profile byte from data it popped.
@@ -626,7 +626,7 @@ macro, and it is what a checker needs to be useful on a real device. Mismatches 
 wrong, where it came back), so 64 records hold up to 32 separate divergences before the host has to read back, where 4
 records held two. The first 8x4 harden failed Magic DRC on one rule (M2.f) beside a macro, which KLayout's deck
 on the real layout reported clean; Magic checks the macro's blackbox without the rule's run-length condition. A 0.6 um
-Metal2 keep-out along each macro side made both tools agree. Details and numbers: `roadmap.md`, Build log section 17.
+Metal2 keep-out along each macro side made both tools agree. Details and numbers: `build_log.md`, section 17.
 
 ### Deviation 16: 10 Mbit Ethernet transmit, the one protocol that needed hardware (2026-12)
 
@@ -639,4 +639,4 @@ check) in the same RTL change. The 10BASE-T link pulses are a program on top.
 **What it cost.** The falling-edge register has half a clock to reach a pad. The first harden missed setup at the slow
 corner by 0.195 ns; moving the XOR behind all the pin muxes (`pin = base ^ (mask & q_n)`, same logic) closed it at
 +0.525 ns, the thinnest margin on the chip (it was +2.20 ns before). Details, the TP_IDL bug the link program found,
-and the gate-level results: `roadmap.md`, Build log section 19.
+and the gate-level results: `build_log.md`, section 19.

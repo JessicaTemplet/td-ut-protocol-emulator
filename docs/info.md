@@ -26,7 +26,7 @@ protocol blocks), both off unless a program configures them:
   exactly 2.5 clocks in.
 
 This `tt_um_dual` target is the dual-engine core wired onto real
-`tt_um` pins. See `readme.md` and `roadmap.md` in the repository for the
+`tt_um` pins. See `readme.md` and `build_log.md` in the repository for the
 architecture, verification and design rationale (`docs/design/`).
 
 ## How to test

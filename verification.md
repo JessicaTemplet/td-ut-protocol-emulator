@@ -1,7 +1,7 @@
 # Verification
 
 What is verified, how, and the command that reruns it. The short version is in [`readme.md`](readme.md); the story of
-how each check came about is in [`docs/writeup.md`](docs/writeup.md) and the build log in [`roadmap.md`](roadmap.md).
+how each check came about is in [`docs/writeup.md`](docs/writeup.md) and the build log in [`build_log.md`](build_log.md).
 
 ## Latest results
 

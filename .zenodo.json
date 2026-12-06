@@ -1,7 +1,7 @@
 {
   "title": "TD-µT: reprogrammable dual-engine protocol emulator ASIC",
   "upload_type": "software",
-  "description": "<p>A reprogrammable protocol emulator ASIC for Tiny Tapeout on IHP CMOS5L: two microcode engines (physical layer and protocol layer) coupled by a backpressured FIFO, with a generic hardware bit pipe (NRZI, bit stuffing, CRC) for receive and transmit, a glitch filter and digital bit-clock recovery. UART, SPI, I2C, USB low-speed and 10 Mbit Ethernet receive run as programs loaded over the pins. RTL in Hardcaml; assembler and loader in Axiom.</p><p>Entry for Jane Street's open-source protocol emulator ASIC challenge.</p>",
+  "description": "<p>A reprogrammable protocol emulator ASIC for Tiny Tapeout on IHP CMOS5L: two microcode engines (physical layer and protocol layer) coupled by a backpressured FIFO, with a generic hardware bit pipe (NRZI, bit stuffing, CRC) for receive and transmit, a glitch filter and digital bit-clock recovery. Thirteen programs loaded over the pins cover SPI and I2C (master and target), UART, PS/2, SWD, CAN, USB low speed and 10 Mbit Ethernet (receive and transmit, with 10BASE-T link pulses), and Shadow mode runs the same program as a checker against a real device. RTL in Hardcaml; assembler and loader in Axiom.</p><p>Entry for Jane Street's open-source protocol emulator ASIC challenge.</p>",
   "creators": [
     {
       "name": "Templet, Jessica",
