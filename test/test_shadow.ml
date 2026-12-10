@@ -27,7 +27,15 @@ open Tt_core
    - µE1: the same, for µE1's EMIT_STATE pins.
    - Check mode (one core, still driving): contention is caught, and the
      settle boundary is exact (a level the core drives is seen by its own
-     compare at settle = Dual.sync_latency, not one cycle earlier). *)
+     compare at settle = Dual.sync_latency, not one cycle earlier).
+   - Manchester: Shadow of the 10BASE-T transmit program (the same program
+     and profile as test_tt_um_dual_eth_tx.ml). A frame is one stalled
+     instruction that drives its pins with no claim of its own, so the
+     comparator holds while it runs (shadow.ml, "Hold"). Round trip logs
+     nothing at every settle from sync_latency up, including the half-bit
+     settles 2 and 3 at which a compare lands in the first cycles of the
+     frame (before the hold, that logged a false mismatch); a wrong claim
+     just before the frame is still caught, by the first compare after it. *)
 
 module Sim = Cyclesim.With_interface (Dual.I) (Dual.O)
 
@@ -48,7 +56,7 @@ type core = {
 let b = Bits.of_int
 let get r = Bits.to_int !r
 
-let make ?(settle = settle) ~mode ~phys ~proto () =
+let make ?(settle = settle) ?(profile = []) ~mode ~phys ~proto () =
   let sim = Sim.create Dual.create in
   let i = Cyclesim.inputs sim and o = Cyclesim.outputs sim in
   let c = { sim; i; o } in
@@ -63,6 +71,7 @@ let make ?(settle = settle) ~mode ~phys ~proto () =
     i.cfg_we := Bits.vdd;
     Cyclesim.cycle sim
   in
+  List.iteri cfg profile;
   cfg Profile_table.shadow_mode_index mode;
   cfg Profile_table.e0_settle_index (settle land 0xFF);
   cfg (Profile_table.e0_settle_index + 1) (settle lsr 8);
@@ -407,5 +416,63 @@ let () =
   (match fst (List.hd recs) with
    | m :: _ -> check "settle = sync_latency - 1: it still sees the old one (pc 2)" ((not m.end_) && m.pc = 2)
    | [] -> check "settle = sync_latency - 1: stale level seen" false);
+  (* -- Manchester: Shadow of the Ethernet transmit program -- *)
+  let p = 5 in
+  let eth_profile =
+    [ 0xD8; 0; 0x8F; 0x20; 0x83; 0xFF; 0xFF; 0xE3; 0x20; 0xB8; 0xED; 0xFF; 0xFF; 0xBB; 0xDE; 0; 0; 0; p; 0; 0; 0; 0; 0 ]
+  in
+  let eth_phys first =
+    Engine.
+      [ first
+      ; pipe_ctrl_ext ~tx_reset:true ()
+      ; emit_tx_run ~differential:true ~pin:0 ()
+      ; branch_flag ~flag:flag_tx_underrun ~branch_if_set:false ~target:5
+      ; emit_state ~pin:4 ~level:true
+      ; wait_edge ~pin:7 ~falling:true ~payload:(3 * p)
+      ; release_pin ~pin:0
+      ; release_pin ~pin:1
+      ; emit_state ~pin:3 ~level:true
+      ; wait_edge ~pin:7 ~falling:true ~payload:0
+      ]
+  in
+  let frame = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ] @ List.init 60 (fun k -> (k * 37) land 0xFF) in
+  let eth_proto =
+    List.mapi (fun k v -> Protocol_engine.tx_push ~last:(k = List.length frame - 1) v) frame @ proto_halt
+  in
+  let eth_cycles = 4000 in
+  let eth_pair ~settle ~b_first =
+    let mk mode first = make ~settle ~profile:eth_profile ~mode ~phys:(eth_phys first) ~proto:eth_proto () in
+    let a = mk 0 (Engine.release_pin ~pin:6) in
+    let bsh = mk Profile_table.mode_e0_shadow b_first in
+    let edges = ref 0 and last = ref 1 in
+    let recs, pcs =
+      run
+        ~on_cycle:(fun _ ->
+          let w = wire_of [ a ] land 1 in
+          if w <> !last then incr edges;
+          last := w)
+        [ a; bsh ] eth_cycles
+    in
+    (fst (List.nth recs 1), List.nth pcs 0, List.nth pcs 1, !edges)
+  in
+  List.iter
+    (fun settle ->
+      let r, pa, pb, edges = eth_pair ~settle ~b_first:(Engine.release_pin ~pin:6) in
+      check (Printf.sprintf "Manchester round trip, settle %d: nothing logged, pcs agree" settle) (r = [] && pa = pb);
+      if settle = 2 then
+        check "Manchester round trip: the frame went out and the program halted"
+          (edges > 200 && pa.(eth_cycles - 1) = List.length (eth_phys (Engine.release_pin ~pin:6)) - 1))
+    [ 2; 3; 4; 10 ];
+  (* B claims pin 6 low where A releases it (the pull-up holds it high), two
+     instructions before the frame starts: the compare that claim scheduled
+     lands in the frame, so it is held, and the first compare after the frame
+     reports it *)
+  let r, pa, _, _ = eth_pair ~settle:2 ~b_first:(Engine.emit_state ~pin:6 ~level:false) in
+  let frame_end = ran_at pa 2 in
+  (match r with
+   | m :: _ ->
+     check "Manchester injection: caught after the frame, pin 6, actual high"
+       ((not m.end_) && m.body lsr 8 = 0x40 && m.body land 0x40 <> 0 && m.ts > frame_end)
+   | [] -> check "Manchester injection: a wrong claim before the frame is caught" false);
   Printf.printf "RESULT: %s\n" (if !failures = 0 then "PASS" else "FAIL");
   if !failures > 0 then exit 1

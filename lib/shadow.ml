@@ -31,6 +31,18 @@ open Signal
    the pad, so settle must exceed that, and stay below the shortest gap
    between claims. A program sets it to half a bit cell for a mid-cell check.
 
+   Hold. Some pin changes have no EMIT of their own: a Manchester frame
+   (EMIT_TX run) is one instruction that stalls while the unit drives its pins
+   on both clock edges, and only registers a claim when it ends. While `hold`
+   is high (the frame, and the cycle after it, when the pins return to the
+   end-of-frame level) no compare fires, and a pending one restarts its
+   countdown every cycle, as if claimed again. So a compare a claim scheduled
+   before the frame happens `settle` cycles after it, against the settled
+   wire, and checks every claimed pin then. Without this, a compare landing
+   in the first cycles of a frame compared the newly driven pin against a
+   wire `sync_latency` cycles old, and Shadow of a correct Ethernet transmit
+   logged a mismatch (found by the formal Shadow check, formal/shadow/).
+
    Check mode (no pad release): the same comparator while the engine still
    drives catches contention, a pin the engine drives that the wire does not
    follow.
@@ -60,6 +72,7 @@ module I = struct
     enable    : 'a; (* Shadow or check mode on for this engine *)
     settle    : 'a; [@bits 16]
     claim     : 'a; (* registered: the claim registers changed last edge *)
+    hold      : 'a; (* pins changing without a claim: no compare, restart the countdown *)
     claim_pc  : 'a; [@bits 9]
     pins_in   : 'a; [@bits 8]
     pins_out  : 'a; [@bits 8]
@@ -82,13 +95,19 @@ let create (i : Signal.t I.t) =
   let pc = reg_fb ~enable:(one 1) spec ~width:9 ~f:(fun cur -> mux2 claim i.claim_pc cur) in
   (* countdown to the compare; `pending` while it runs *)
   let count = wire 16 and pending = wire 1 in
-  let compare_now = mux2 claim (i.settle ==:. 0) (pending &: (count ==:. 0)) in
+  let restart = claim |: (i.hold &: pending) in
+  (* `enable` here too: the mode byte can be rewritten while running (µE1's
+     CFG_WR), and a compare already due must not fire in the cycle the
+     comparator is turned off (found by the formal Shadow check) *)
+  let compare_now =
+    i.enable &: (~:(i.hold)) &: mux2 claim (i.settle ==:. 0) (pending &: (count ==:. 0))
+  in
   count
   <== reg_fb ~enable:(one 1) spec ~width:16 ~f:(fun cur ->
-        mux2 claim (i.settle -:. 1) (mux2 (cur ==:. 0) cur (cur -:. 1)));
+        mux2 restart (i.settle -:. 1) (mux2 (cur ==:. 0) cur (cur -:. 1)));
   pending
   <== reg_fb ~enable:(one 1) spec ~width:1 ~f:(fun cur ->
-        (i.enable &: mux2 claim (i.settle <>:. 0) (cur &: (count <>:. 0))));
+        (i.enable &: mux2 restart (i.settle <>:. 0) (cur &: (count <>:. 0))));
   let mask = (i.pins_in ^: i.pins_out) &: i.pins_oe in
   let bad = compare_now &: (mask <>:. 0) in
   let good = compare_now &: (mask ==:. 0) in

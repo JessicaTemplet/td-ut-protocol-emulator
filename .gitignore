@@ -32,6 +32,13 @@ formal/shadow_fifo.v
 formal/fifo_prove/
 formal/fifo_cover/
 formal/fifo/
+# scripts/run_formal_shadow.sh regenerates these three and writes the sby run dirs
+formal/shadow/engine.v
+formal/shadow/compare.v
+formal/shadow/dual.v
+formal/shadow/shadow_*/
+formal/shadow/shadow/
+formal/shadow/cone.log
 
 # scripts/run_regression.sh keeps each step's full output here (cleared every run).
 /regress_logs/

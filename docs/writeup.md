@@ -159,8 +159,13 @@ what the wire showed and a timestamp, so a program written to *emulate* one side
 real implementation of that side. Check mode compares while still driving, which catches bus contention. Each
 engine keeps 64 records in its own SRAM, read back over the pins.
 
-Nothing about when an instruction executes depends on the mode, so Shadow of a Drive program gives zero mismatches
-by construction, and a test checks the program counters agree on every cycle. The control is the reverse: a
+Nothing about when an instruction executes depends on the mode, and a test checks the program counters agree on
+every cycle. That Shadow of a Drive program gives zero mismatches I first called true "by construction". A formal
+proof (`scripts/run_formal_shadow.sh`) showed it was not quite: a Manchester frame is one stalled instruction that
+drives its pins with no claim of its own, so a compare landing in its first cycles checked the newly driven pin
+against a wire two cycles old, and Shadow of the Ethernet transmit logged a false mismatch at the very settle the
+docs recommend. The comparator now holds while a frame runs, and the property is proved for every program,
+configuration and input, without a depth bound. The control is the reverse: a
 program with one deliberately wrong claim, run in Shadow against a correct driver, must log exactly a mismatch at
 that claim's program counter, with the right pin and the level the wire actually had, and an episode end at the
 next claim. It does, on the chip's real pins with nothing attached (`test_tt_um_dual_shadow`: pc 4 and pc 6, as

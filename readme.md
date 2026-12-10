@@ -44,9 +44,11 @@ Shadow the same program, with the same cycle timing, releases its pads and turns
 against the wire, so a program written to *emulate* one side of a protocol also *verifies* a real device on that
 side. Check mode compares while still driving, which catches bus contention. Each mismatch is recorded with the
 program counter of the claim, the pins that disagreed, what the wire showed and a timestamp; each engine keeps 64
-records in its own SRAM, read back over the pins. Shadow cannot change when anything executes, so Shadow of a Drive
-program logs nothing by construction, and a deliberately wrong claim logs exactly the expected records at the
-expected program counters (`test_shadow`, `test_tt_um_dual_shadow`, cocotb `shadow_self_check`).
+records in its own SRAM, read back over the pins. Shadow cannot change when anything executes, and Shadow of a Drive
+program logs nothing: **formally proved** for every program, configuration and input, unbounded
+(`scripts/run_formal_shadow.sh`; the proof found two corner cases, both fixed in the RTL). A deliberately wrong claim
+logs exactly the expected records at the expected program counters (`test_shadow`, `test_tt_um_dual_shadow`, cocotb
+`shadow_self_check`).
 
 **Hardware evidence.** Not fabricated yet. The 8x4 layout hardens clean at 50 MHz (DRC, LVS, antenna, timing at all
 three corners, TT precheck) and the post-layout netlist passes the same cocotb bench as the RTL. The shipped Verilog
@@ -92,7 +94,7 @@ purpose. Details, commands and the latest numbers: [`verification.md`](verificat
 - **Cyclesim (48 suites):** every block, and every program through the real `tt_um` pins, against independently
   written models of the other device.
 - **cocotb on the shipped Verilog (19 tests)** with IHP's vendor SRAM model, and **on the gate-level netlist (18)**.
-- **62 injected hardware faults**, each caught by the suites.
+- **63 injected hardware faults**, each caught by the suites.
 - **Formal:** an unbounded SymbiYosys proof of the inter-engine FIFO.
 - **An independently written 10BASE-T receiving station** grading the Ethernet transmitter at its strictest settings.
 - **Physical:** LibreLane harden and TT precheck, clean.

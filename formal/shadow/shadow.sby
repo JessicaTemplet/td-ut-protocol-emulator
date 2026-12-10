@@ -1,0 +1,57 @@
+[tasks]
+engine
+compare
+glitch
+control
+dual
+
+[options]
+engine: mode prove
+engine: multiclock on
+compare: mode prove
+glitch: mode prove
+control: mode bmc
+control: depth 12
+dual: mode bmc
+dual: depth 24
+dual: multiclock on
+
+[engines]
+engine: smtbmc bitwuzla
+compare: abc pdr
+glitch: abc pdr
+control: smtbmc bitwuzla
+dual: smtbmc bitwuzla
+
+[script]
+engine: read_verilog engine.v
+engine: read_verilog sram_free.v
+engine: read_verilog -sv -formal engine_props.sv
+engine: prep -top engine_props
+compare: read_verilog compare.v
+compare: read_verilog -sv -formal compare_props.sv
+compare: prep -top compare_props
+glitch: read_verilog compare.v
+glitch: read_verilog -sv -formal -D GLITCH compare_props.sv
+glitch: prep -top compare_props
+control: read_verilog compare.v
+control: read_verilog -sv -formal -D CONTROL compare_props.sv
+control: prep -top compare_props
+dual: read_verilog dual.v
+dual: read_verilog sram_fixed.v
+dual: read_verilog -sv -formal dual_props.sv
+dual: prep -top dual_props
+
+[files]
+engine: engine.v
+engine: sram_free.v
+engine: engine_props.sv
+compare: compare.v
+compare: compare_props.sv
+glitch: compare.v
+glitch: compare_props.sv
+control: compare.v
+control: compare_props.sv
+dual: dual.v
+dual: sram_fixed.v
+dual: dual_props.sv

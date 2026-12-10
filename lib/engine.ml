@@ -297,6 +297,7 @@ module O = struct
     sel_id        : 'a; [@bits 2]
     emit_claim    : 'a; (* registered: pins_out/pins_oe changed at the last edge (shadow.ml) *)
     claim_pc      : 'a; [@bits 9] (* the pc of that EMIT *)
+    shadow_hold   : 'a; (* a Manchester frame drives the pins without a claim (shadow.ml) *)
   } [@@deriving sexp_of, hardcaml]
 end
 
@@ -841,6 +842,8 @@ let create_generic ~build_instr (inputs : Signal.t I.t) =
      this one flop, and adds nothing to it *)
   ; emit_claim = reg spec (advance &&: is_emit)
   ; claim_pc = reg spec pc
+  (* the frame, and the cycle after it (the pins back at the end level) *)
+  ; shadow_hold = mtx_active |: mtx.Manchester_tx.O.finished
   }
 
 (* Every existing testbench calls this one -- behavioral RAM, fully

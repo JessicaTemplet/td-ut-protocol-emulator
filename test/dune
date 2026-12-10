@@ -115,6 +115,12 @@
  (libraries hardcaml tt_core))
 
 (executable
+ (name gen_formal_shadow)
+ (modules gen_formal_shadow)
+ (libraries hardcaml base tt_core)
+ (preprocess (pps ppx_hardcaml)))
+
+(executable
  (name test_bitpipe)
  (modules test_bitpipe)
  (libraries hardcaml tt_core))

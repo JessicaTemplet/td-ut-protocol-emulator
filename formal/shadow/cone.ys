@@ -1,0 +1,31 @@
+# Part 3 of the formal Shadow proof: the Shadow and Check bits reach nothing
+# an engine or µE0's comparator computes from.
+#
+# In the whole dual-engine core (dual.v), take the mode byte's Shadow and
+# Check bits (bits 0, 1, 3, 4 of the shadow_mode register) and their full
+# sequential fan-out: every cell they feed, through any number of flip-flops.
+# The only outputs that fan-out may reach are the two output-enable buses (the
+# pad release), the trace stores' outputs, and shadow_mode itself.
+# In particular it reaches none of µE0's comparator inputs (e0_cmp_pins,
+# e0_claim, e0_hold, e0_claim_pc, phys_pins_out, e0_claim_oe, e0_settle), nor
+# either engine's pc, pins or FIFOs. So with the same programs, configuration
+# (but for those bits) and wire, a Shadow copy's engines and comparator see
+# exactly what a Check-mode copy's see, cycle for cycle, and log the same
+# records: Shadow of a Drive program = Check mode on the Drive program.
+read_verilog dual.v
+read_verilog sram_free.v
+hierarchy -top dual
+proc; flatten; opt_clean
+splitnets -ports
+opt_clean
+# the output port is an alias; the logic reads the register's own net, which
+# %ci1 steps back to (bit by bit, since every wire is split)
+select -set mode w:shadow_mode[0] w:shadow_mode[1] w:shadow_mode[3] w:shadow_mode[4] %ci1 w:* %i
+select -list @mode
+select -set reach @mode %co*
+select -set allowed o:phys_pins_oe* o:protocol_pins_oe* o:trace0_* o:trace1_* o:shadow_mode*
+select -set leaked @reach o:* %i @allowed %d
+select -list @leaked
+select -assert-none @leaked
+select -assert-any @reach o:phys_pins_oe* %i
+select -assert-any @reach o:trace0_* %i

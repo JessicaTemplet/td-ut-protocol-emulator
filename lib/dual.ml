@@ -132,6 +132,19 @@ module O = struct
     trace1_head        : 'a; [@bits 8]
     trace1_count       : 'a; [@bits 7]
     trace1_pending     : 'a;
+    (* profile-table settings, for the formal Shadow proof (formal/shadow/);
+       nothing in tt_core reads them, so they add no logic to the chip *)
+    e0_settle          : 'a; [@bits 16]
+    e1_settle          : 'a; [@bits 16]
+    glitch_n           : 'a; [@bits 4]
+    glitch_gap         : 'a; [@bits 8]
+    (* everything µE0's comparator reads except its enable, for the formal
+       check that the Shadow and Check bits reach none of it *)
+    e0_cmp_pins        : 'a; [@bits 8] (* the shared pins after sync and glitch filter *)
+    e0_claim           : 'a;
+    e0_hold            : 'a;
+    e0_claim_pc        : 'a; [@bits 9]
+    e0_claim_oe        : 'a; [@bits 8] (* µE0's pins_oe before the Shadow mask *)
   } [@@deriving sexp_of, hardcaml]
 end
 
@@ -290,7 +303,7 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
     reg_fb ~enable:(one 1) sync_spec ~width:32 ~f:(fun cur ->
       mux2 inputs.run (cur +:. 1) (zero 32))
   in
-  let trace ~instance ~enable ~settle ~claim ~claim_pc ~pins_out ~pins_oe ~pop =
+  let trace ~instance ~enable ~settle ~claim ~hold ~claim_pc ~pins_out ~pins_oe ~pop =
     let push = wire 1 and record = wire Shadow.record_bits in
     let head, count, pending, full =
       Trace_store.create ~ram:trace_ram ~instance ~clk:inputs.clk ~rst_n:inputs.rst_n ~push ~record ~pop
@@ -303,6 +316,7 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
         ; enable = enable &: inputs.run
         ; settle
         ; claim
+        ; hold
         ; claim_pc
         ; pins_in
         ; pins_out
@@ -319,6 +333,7 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
     trace ~instance:"mue0_trace"
       ~enable:(e0_shadow |: mbit Profile_table.mode_e0_check)
       ~settle:table.Profile_table.O.e0_settle ~claim:engine_out.Engine.O.emit_claim
+      ~hold:engine_out.Engine.O.shadow_hold
       ~claim_pc:engine_out.Engine.O.claim_pc ~pins_out:engine_out.Engine.O.pins_out
       ~pins_oe:engine_out.Engine.O.pins_oe ~pop:inputs.trace_pop0
   in
@@ -326,6 +341,7 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
     trace ~instance:"mue1_trace"
       ~enable:(e1_shadow |: mbit Profile_table.mode_e1_check)
       ~settle:table.Profile_table.O.e1_settle ~claim:protocol_out.Protocol_engine.O.emit_claim
+      ~hold:gnd (* µE1 has no Manchester unit: every pin change is an EMIT *)
       ~claim_pc:protocol_out.Protocol_engine.O.claim_pc
       ~pins_out:protocol_out.Protocol_engine.O.pins_out
       ~pins_oe:protocol_out.Protocol_engine.O.pins_oe ~pop:inputs.trace_pop1
@@ -357,6 +373,15 @@ let create_generic ~engine_create ~protocol_create ~trace_ram (inputs : Signal.t
   ; trace1_head
   ; trace1_count
   ; trace1_pending
+  ; e0_settle = table.Profile_table.O.e0_settle
+  ; e1_settle = table.Profile_table.O.e1_settle
+  ; glitch_n = table.Profile_table.O.glitch_n
+  ; glitch_gap = table.Profile_table.O.glitch_gap
+  ; e0_cmp_pins = pins_in
+  ; e0_claim = engine_out.Engine.O.emit_claim
+  ; e0_hold = engine_out.Engine.O.shadow_hold
+  ; e0_claim_pc = engine_out.Engine.O.claim_pc
+  ; e0_claim_oe = engine_out.Engine.O.pins_oe
   }
 
 let create (inputs : Signal.t I.t) =

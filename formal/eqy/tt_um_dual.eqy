@@ -1,0 +1,56 @@
+# Equivalence of the hardened netlist against the shipped RTL (Yosys eqy).
+# Run it with scripts/run_eqy.sh, which fills in the [match tt_um_dual]
+# section (flip-flop pairs, see mkmatch.py) and copies gold.v, gate.v,
+# sram_bb.v and stdcell.lib into the work directory.
+
+[options]
+splitnets on
+
+# gold = src/tt_um_dual.v. Same memory passes as LibreLane's synthesis, so
+# Hardcaml case tables that yosys turns into ROMs register their data (not
+# their address) on both sides.
+[gold]
+read_verilog gold.v
+read_verilog sram_bb.v
+prep -top tt_um_dual
+memory -nomap
+memory_map
+opt_clean -purge
+
+# gate = the post-layout netlist, cells from the CMOS5L liberty file.
+# Flatten, then drop the cell-pin aliases (_34102_.Q) so the surviving net
+# names are the RTL's own, and remove buffers the router added.
+[gate]
+read_liberty -ignore_miss_func -ignore_miss_dir stdcell.lib
+read_verilog sram_bb.v
+read_verilog gate.v
+prep -top tt_um_dual
+flatten
+rename -hide w:*.*
+opt_clean -purge
+
+[match tt_um_dual]
+# filled in by scripts/run_eqy.sh
+
+# Engine address/PC registers whose next state the netlist computes from
+# each other: one partition, so the solver sees them together.
+[collect tt_um_dual]
+group _103[],_2612,_109,_1301[],_1438[],_1592[],_1738[],_1855[],_384[],_386[],_402[],_4591[],_4726[],_557[]
+
+# Nets feeding SRAM write-enable / select pins. eqy cuts at every SRAM pin;
+# the netlist recomputes these from registers, so pull their logic in.
+[partition tt_um_dual]
+amend _4586
+amend _4721
+amend _1448
+amend _1748
+
+[strategy sby]
+use sby
+depth 2
+engine smtbmc bitwuzla
+
+# partitions k-induction (depth 2) cannot close go to an unbounded PDR proof
+[strategy pdr]
+use sby
+engine abc pdr
