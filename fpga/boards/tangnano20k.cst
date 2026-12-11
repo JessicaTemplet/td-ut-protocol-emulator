@@ -1,0 +1,15 @@
+// Tang Nano 20K (GW2AR-LV18QN88C8/I7) for fpga/demo_top.v.
+// From Sipeed's TangNano-20K-example led/flow_led/src/flow_led.cst: 27 MHz
+// clock on pin 4, LEDs on pins 15-20, lit when the pin is low.
+IO_LOC "clk" 4;
+IO_PORT "clk" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "led_status" 15;
+IO_PORT "led_status" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "led_ok" 16;
+IO_PORT "led_ok" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "led_done" 17;
+IO_PORT "led_done" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "led_err" 18;
+IO_PORT "led_err" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "led_alive" 19;
+IO_PORT "led_alive" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;

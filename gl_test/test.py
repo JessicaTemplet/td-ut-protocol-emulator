@@ -516,6 +516,41 @@ async def loopback_self_test(dut):
 
 
 @cocotb.test()
+async def host_driver_loads_self_test(dut):
+    """The demo-board host driver (host/tdut_host.py): the exact step list it
+    plays on the board, executed here against the chip, loads the self-test,
+    the chip's checksum matches the driver's, and the self-test passes."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "host"))
+    import tdut_host
+
+    vec = tdut_host.read_vectors(os.path.join(os.path.dirname(__file__), "selftest_vectors.json"))
+    cocotb.start_soon(Clock(dut.clk, 20000, "ps").start())
+    dut.ena.value = 1
+    checked = False
+    for op, v in tdut_host.load_steps(vec):
+        if op == "ui":
+            dut.ui_in.value = v
+        elif op == "uio":
+            dut.uio_in.value = v
+        elif op == "rst_n":
+            dut.rst_n.value = v
+        elif op == "clocks":
+            await ClockCycles(dut.clk, v)
+        elif op == "check":
+            await Timer(1, "ns")
+            assert int(dut.uo_out.value) == v, f"checksum {int(dut.uo_out.value):#x} != driver's {v:#x}"
+            checked = True
+    assert checked
+    await ClockCycles(dut.clk, 3000)
+    await Timer(1, "ns")
+    o, e = int(dut.uio_out.value), int(dut.uio_oe.value)
+    for name in ("done", "ok"):
+        k = vec["pins"][name]
+        assert (e >> k) & 1 and (o >> k) & 1, f"self-test {name.upper()} flag not raised"
+
+
+@cocotb.test()
 async def shadow_self_check(dut):
     """Shadow on-chip check, nothing attached: uio pin 4 looped back; uE1 holds
     it high in Drive; uE0 in Shadow claims high, low (wrong), high. The host

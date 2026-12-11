@@ -19,8 +19,8 @@ occur together and spurious failures follow. These rules cut only at:
     [partition] section can `amend` them);
   * explicit GOLD=GATE pairs for registers synthesis renamed. Names are only
     hints: yosys can leave an RTL net's name on a different flop. Here the
-    netlist flop called `_108` holds the RTL register `_2612` (its next state is
-    `_2612`'s, and the RTL's combinational `_108` is inlined into `_109`).
+    netlist flop called `_108` holds the RTL register `_2619` (its next state is
+    `_2619`'s, and the RTL's combinational `_108` is inlined into `_109`).
 
 Every match is itself a proof obligation, so a wrong pairing can only make a
 partition fail, never make a wrong netlist pass.

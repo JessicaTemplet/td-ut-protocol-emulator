@@ -41,9 +41,9 @@ yosys -q -s gate_prep.ys -p 'splitnets -ports; opt_clean; write_json gate.json' 
 yosys -q -s gold_full.ys -p 'splitnets; write_json gold_full.json' || exit 1
 
 # 2. flip-flop pairing -> [match] section
-SRAM_SELECT_NETS="_4586 _4721 _1448 _1748"
+SRAM_SELECT_NETS="_4593 _4728 _1449 _1753"
 # registers synthesis renamed, RTL=netlist (each pairing is itself proved)
-RENAMED="_2612=_108"
+RENAMED="_2619=_108"
 python3 "$REPO/formal/eqy/mkmatch.py" gold_full.json gold.json gate.json $SRAM_SELECT_NETS $RENAMED > match.txt || exit 1
 awk -v m=match.txt '/^\[match tt_um_dual\]/{print; while((getline l < m)>0) print l; skip=1; next}
                     /^\[/{skip=0} !skip{print}' "$CFG" > tt_um_dual.eqy

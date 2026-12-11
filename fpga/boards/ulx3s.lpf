@@ -1,0 +1,16 @@
+# ULX3S v2.x / v3.0.x (ECP5) for fpga/demo_top.v.
+# From emard/ulx3s doc/constraints/ulx3s_v20.lpf: 25 MHz clock on G2,
+# led[0..4] on B2, C2, C1, D2, D1 (lit when the pin is high).
+LOCATE COMP "clk" SITE "G2";
+IOBUF  PORT "clk" PULLMODE=NONE IO_TYPE=LVCMOS33;
+FREQUENCY PORT "clk" 25 MHZ;
+LOCATE COMP "led_status" SITE "B2";
+LOCATE COMP "led_ok" SITE "C2";
+LOCATE COMP "led_done" SITE "C1";
+LOCATE COMP "led_err" SITE "D2";
+LOCATE COMP "led_alive" SITE "D1";
+IOBUF  PORT "led_status" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=4;
+IOBUF  PORT "led_ok" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=4;
+IOBUF  PORT "led_done" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=4;
+IOBUF  PORT "led_err" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=4;
+IOBUF  PORT "led_alive" PULLMODE=NONE IO_TYPE=LVCMOS33 DRIVE=4;

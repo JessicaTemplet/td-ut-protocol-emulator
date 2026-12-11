@@ -1,0 +1,12 @@
+# OrangeCrab r0.2 / r0.2.1 (ECP5 25F) for fpga/boards/orangecrab_top.v.
+# From orangecrab-fpga/orangecrab-examples verilog/orangecrab_r0.2.pcf:
+# 48 MHz clock on A9, RGB LED on K4 (red), M3 (green), J3 (blue), lit low.
+LOCATE COMP "clk48" SITE "A9";
+IOBUF PORT "clk48" IO_TYPE=LVCMOS33;
+FREQUENCY PORT "clk48" 48.0 MHz;
+LOCATE COMP "rgb_led0_r" SITE "K4";
+IOBUF PORT "rgb_led0_r" IO_TYPE=LVCMOS33;
+LOCATE COMP "rgb_led0_g" SITE "M3";
+IOBUF PORT "rgb_led0_g" IO_TYPE=LVCMOS33;
+LOCATE COMP "rgb_led0_b" SITE "J3";
+IOBUF PORT "rgb_led0_b" IO_TYPE=LVCMOS33;

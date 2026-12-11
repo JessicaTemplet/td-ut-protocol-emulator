@@ -35,15 +35,15 @@ opt_clean -purge
 # Engine address/PC registers whose next state the netlist computes from
 # each other: one partition, so the solver sees them together.
 [collect tt_um_dual]
-group _103[],_2612,_109,_1301[],_1438[],_1592[],_1738[],_1855[],_384[],_386[],_402[],_4591[],_4726[],_557[]
+group _103[],_2619,_109,_1301[],_1439[],_1593[],_1743[],_1862[],_384[],_386[],_402[],_4598[],_4733[],_557[]
 
 # Nets feeding SRAM write-enable / select pins. eqy cuts at every SRAM pin;
 # the netlist recomputes these from registers, so pull their logic in.
 [partition tt_um_dual]
-amend _4586
-amend _4721
-amend _1448
-amend _1748
+amend _4593
+amend _4728
+amend _1449
+amend _1753
 
 [strategy sby]
 use sby

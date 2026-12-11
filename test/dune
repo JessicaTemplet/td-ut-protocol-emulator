@@ -254,3 +254,8 @@
  (name test_tt_um_dual_eth_link)
  (modules test_tt_um_dual_eth_link)
  (libraries hardcaml tt_core))
+
+(executable
+ (name fig_shadow)
+ (modules fig_shadow)
+ (libraries hardcaml base tt_core))
