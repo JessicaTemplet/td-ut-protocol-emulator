@@ -24,10 +24,10 @@ clock in.
 |---|---|
 | Programs (13) | SPI master, I2C master, UART echo, PS/2 keyboard to UART bridge, SWD host, SPI target, I2C target, CAN node (standard and extended frames), USB low-speed receive and transmit, 10 Mbit Ethernet receive and transmit, 10BASE-T link |
 | Hardware changes for the six late programs | None. Same RTL, same hardened layout. Ethernet transmit added one generic unit (section 2). |
-| Clock | 50 MHz, timing met at all three corners (worst setup slack +0.525 ns at the slow corner, worst hold +0.061 ns at the fast one) |
-| Area | 8x4 tiles, 43.9% utilization, six IHP 512x8 SRAM macros |
-| Verification | 48 Cyclesim suites, 19 cocotb tests on the shipped Verilog (18 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, 62 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
-| FPGA | Not built on a board. The shipped Verilog places and routes on a Tang Nano 20K and meets 50 MHz there too. |
+| Clock | 50 MHz, timing met at all three corners (worst setup slack +0.79 ns, worst hold +0.075 ns, worst case across corners) |
+| Area | 8x4 tiles, 44.0% utilization, six IHP 512x8 SRAM macros |
+| Verification | 48 Cyclesim suites, 20 cocotb tests on the shipped Verilog (19 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, an unbounded formal proof that Shadow of a Drive program logs nothing (which found two RTL bugs, both fixed), the post-layout netlist proved equivalent to the RTL (304 of 304 partitions), 63 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
+| FPGA | Not run on a board yet. A self-contained self-test bitstream exists for three boards (Tang Nano 20K, ULX3S, OrangeCrab), checked in simulation; the Verilog also meets 50 MHz on a Tang Nano 20K. |
 | Toolchain | `tdasm`, an assembler and loader with 15 example programs |
 | Unusual tricks | Shadow mode (the same program generates traffic *or* checks a real device against it), on-chip loopback self-test, CRC syndrome readout for locating a flipped bit, a timing-margin warning before the CRC starts failing |
 
@@ -97,6 +97,10 @@ other device in the bench, through the real `tt_um` pins, at the shipped 50 MHz 
 | 10 Mbit Ethernet transmit | sender | 10 Mbit/s | One µE0 instruction per frame, every edge on the 10 ns grid. |
 | 10BASE-T link | sender, idle and busy | a link pulse every 16 ms | Pulses keep going while the host holds SEND. Accepted by the receiving-station model at its strictest settings. |
 
+The two engines are two layers of one protocol (timing, and decisions), not two independent protocol engines, so
+the chip runs one protocol program at a time. It plays both roles, and one program can bridge two protocols (PS/2
+in, UART out).
+
 The design was frozen around controller roles. Target roles are harder for a microcode machine, because the other
 side sets the pace and a slow decision is a missed bit. Each target got there with a trick rather than hardware:
 
@@ -132,8 +136,9 @@ Two bugs are worth telling, because the tests that should have caught them were 
 - **The slow corner.** The first harden with the transmitter missed timing at the slow corner (1.08 V, 125 °C)
   by 0.19 ns. The falling-edge register has half a clock to reach a pad, and its XOR sat in front of four layers
   of pin muxes. I moved the XOR to the very end (`rest ^ (mask & q_n)`, same logic), and the re-harden met timing
-  with +0.525 ns. That is less than the +2.20 ns the chip had before, and this path is now the worst on the die.
-  It passes, but it is the thinnest margin I have, and I'd rather say so than let the old number stand.
+  with +0.525 ns (a later harden, after the Shadow fixes, gives +0.79 ns). That is less than the +2.20 ns the chip
+  had before, and this path is still the worst on the die. It passes, but it is the thinnest margin I have, and I'd
+  rather say so than let the old number stand.
 
 The link program came from reading the conformance tests instead of the summary of them. An idle 10BASE-T port
 must send a link pulse every 16 ms ±8 ms, measured from the end of the last frame. My first version stopped
@@ -198,14 +203,15 @@ without its MISO release, the I2C target without clock stretching, the CAN node 
 frames, none ACKed), the PS/2 bridge without each of its three protections. A test that passes either way isn't
 testing anything.
 
-**Mutation testing.** `scripts/run_tx_mutation_test.sh` injects 62 deliberate hardware faults, one at a time, into
+**Mutation testing.** `scripts/run_tx_mutation_test.sh` injects 63 deliberate hardware faults, one at a time, into
 a scratch copy of the RTL: a wrong CRC polynomial (in both directions, which loopback alone can't see), Shadow
 comparing inverted, a Shadow engine still driving its pins, the trace store committing a record before its last
-byte, a Manchester mid-bit edge half a clock late, and so on. The suites catch every one, which also means none of
-the 62 is an equivalent mutant: an equivalent one would survive. One candidate is left out on purpose, and the
-script says why: a rounding change in the clock recovery moves the learned period by 0.02 cycle over 3000 bits,
-which no test can separate from jitter, so it could only ever "survive". Program-level faults (a parity bit cleared
-in the SWD request, the UART's half-bit wait mistimed) are checked the same way by hand.
+byte, a Manchester mid-bit edge half a clock late, a Manchester frame that doesn't hold the Shadow comparator, and
+so on. The suites catch every one, which also means none of the 63 is an equivalent mutant: an equivalent one would
+survive. One candidate is left out on purpose, and the script says why: a rounding change in the clock recovery
+moves the learned period by 0.02 cycle over 3000 bits, which no test can separate from jitter, so it could only
+ever "survive". Program-level faults (a parity bit cleared in the SWD request, the UART's half-bit wait mistimed)
+are checked the same way by hand.
 
 **Measured limits, not assumed ones.** Where a spec number matters, the test sweeps until it breaks; the limits
 in section 2 are where things broke, not where I stopped looking.
@@ -214,6 +220,10 @@ in section 2 are where things broke, not where I stopped looking.
 Verilog for *all* reachable states and input sequences: flags agree with fill level, data comes out in order with
 nothing lost or duplicated, push-when-full and pop-when-empty are ignored, and a full FIFO always makes room. Six
 cover statements show the proof isn't vacuous.
+
+**Netlist against RTL.** Yosys eqy proves the post-layout netlist computes what `tt_um_dual.v` computes, for all
+inputs, cut at matched flip-flops: 304 of 304 partitions proved, and a single NAND2→NOR2 swap in the netlist is
+caught.
 
 **The shipped Verilog and the gate-level netlist.** The Hardcaml simulations use a behavioral RAM and treat every
 register as rising-edge, so they can't see the real SRAM macros or the Manchester transmitter's falling-edge half.
@@ -257,7 +267,9 @@ fails if any committed copy is stale, so the repository can't quietly drift from
   partner falls back on seeing plain link pulses.
 - **FPGA: as far as it goes without a board.** On a Tang Nano 20K, with block RAM for the SRAM macros: 30% of the
   LUTs, 74.7 to 76.0 MHz on three seeds (an earlier build gave 62.1, so I'd count on about 60). Open-source timing
-  models, arbitrary pins, no PLL: a fit-and-timing check, not a prototype.
+  models, arbitrary pins, no PLL: a fit-and-timing check, not a prototype. There is also a self-contained demo
+  ([`fpga/README.md`](../fpga/README.md)): a sequencer loads the loopback self-test over the chip's own loader pins and
+  shows PASS on an LED, with a control build that must FAIL.
 - **This is simulation and gate-level evidence, not silicon.** The chip hasn't been fabricated.
 
 ## 7. Using it
@@ -265,8 +277,10 @@ fails if any committed copy is stale, so the repository can't quietly drift from
 1. Run `selftest.tds` first on a new chip. PASS on `uio[4]` means the engines, FIFO, both pipes and the loader all
    work, with nothing attached.
 2. Write a program in `tdasm` syntax: a `.phys` section for µE0, a `.protocol` section for µE1, profile bytes.
-3. `tdasm --load` writes the byte sequence; any microcontroller (the Tiny Tapeout demo board's RP2040 included)
-   strobes it into the chip, checks the checksum and pulses `go`.
+3. `tdasm --load` writes the byte sequence; any microcontroller strobes it into the chip, checks the checksum and
+   pulses `go`. On the Tiny Tapeout demo board, [`host/tdut_host.py`](../host/README.md) does this from the RP2 in
+   MicroPython; its exact pin sequence is checked in cocotb on the RTL and the gate-level netlist, though it has not
+   run on a real demo board yet.
 
 ## 8. How it was built, and how AI tools were used
 
@@ -281,7 +295,7 @@ Axiom. Every piece Claude touched has a check that doesn't depend on Claude bein
 |---|---|---|---|
 | Wrote the assembler (`tools/tdasm`) | Every one of the 15 examples must assemble to exactly the bytes the hardware's own programs generate; 14 malformed sources must each be refused | No encoder bug on record. Building it turned up three instruction-set changes that would be silent on a chip without the bit pipe, so the assembler targets this design only, and one rule that was too strict (a label name refused in both engines) | None of the assembler itself. I picked Axiom and contribute to the language (bug reports, the Windows target), but it turns out spotting bugs in a language and writing confidently in it are different skills. I tried. |
 | Reviewed and corrected the Cyclesim and cocotb benches | Models of the other device written separately from the RTL, and a control run for each mechanism that must fail | Bugs in the benches themselves: the SWD target model read the pulled-up turnaround cycle as a start bit; the UART bench sent a frame with no idle line first, which exposed a real power-up case the chip now handles; the transmit suite checked only the first cycle after a frame and missed the negative blip until the link-pulse program found it | Wrote most of the benches. Most of them had mistakes Claude caught, so they are a joint effort. |
-| Proposed the faults and wrote the mutation script | 62 injected faults, all caught, so none is equivalent; one candidate left out, with the reason in the script | It keeps the fixes honest: the negative blip went back in as a mutant to prove the new check catches it | Agreed the list. |
+| Proposed the faults and wrote the mutation script | 63 injected faults, all caught, so none is equivalent; one candidate left out, with the reason in the script | It keeps the fixes honest: the negative blip went back in as a mutant to prove the new check catches it | Agreed the list. |
 | Found RTL bugs | A finding counts only with a test that reproduces it | A whole-design review before the 70 MHz harden found the run-time pins reaching logic unsynchronized (STA's worst path started at `uio_in[3]`), now a 2-flop synchronizer. A directed test caught a race where a pipe instruction right after a profile switch lost its first bit (7 ones read back instead of 8), now an interlock | Fixed them. |
 | Found and fixed sign-off problems in the CMOS5L retarget and the hardens | LVS, Magic DRC, antenna, timing at three corners and TT precheck on every harden | The SRAM macros' power pins out of reach of the standard power generator (now drawn by hand), a Magic DRC rule beside the macros that KLayout passed, and the 0.195 ns slow-corner miss | Reviewed and approved the fixes. |
 | Wrote the documentation | Every number rechecked against the repo and the latest run before it goes in; rounded-up numbers get unrounded | Its own drift: a status summary still describing an older, smaller chip, inline code dropped from the datasheet page, an FPGA figure rounded from 74.7 up to 75 | Documentation was my weak spot: I glossed over things, Claude called me on it, and we moved the writing to Claude so it would be thorough and accurate. I review it. |

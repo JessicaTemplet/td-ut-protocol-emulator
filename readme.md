@@ -11,6 +11,12 @@ tiles, 50 MHz). Written in [Hardcaml](https://github.com/janestreet/hardcaml); t
 [![gds](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml/badge.svg)](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml)
 Latest local results: [`verification.md`](verification.md#latest-results).
 
+![The hardened 8x4 layout](docs/img/layout.png)
+
+*The hardened layout, 1724 x 711 µm, routing metals only (Metal2 red, Metal3 teal, Metal4 orange). The six SRAM
+macros sit along the bottom edge: two per engine for instructions and one per engine for the Shadow trace. Rendered
+from the GDS by `scripts/render_layout.py`.*
+
 ```mermaid
 flowchart LR
   subgraph IN["inputs"]
@@ -50,10 +56,19 @@ program logs nothing: **formally proved** for every program, configuration and i
 logs exactly the expected records at the expected program counters (`test_shadow`, `test_tt_um_dual_shadow`, cocotb
 `shadow_self_check`).
 
+![Shadow catching one wrong claim](docs/img/shadow_catch.svg)
+
+*Core A drives a program; core B runs the same program in Shadow with one EMIT changed to claim the wrong level on
+pin 0. B logs one record at the compare (the claim's pc, the pin that disagreed, what the wire showed) and an
+episode-end record once its claims agree again. Cycle-accurate data from the RTL in Cyclesim (`test/fig_shadow.ml`,
+plotted by `scripts/plot_shadow.py`).*
+
 **Hardware evidence.** Not fabricated yet. The 8x4 layout hardens clean at 50 MHz (DRC, LVS, antenna, timing at all
 three corners, TT precheck) and the post-layout netlist passes the same cocotb bench as the RTL. The shipped Verilog
-also places and routes on a Tang Nano 20K FPGA at 50 MHz; that is a fit-and-timing check with arbitrary pins and no
-PLL, not a prototype.
+also runs on an FPGA as a self-contained self-test (no host, no wiring): bitstreams for the Tang Nano 20K, the ULX3S and
+the OrangeCrab, checked in simulation, not yet run on a board ([`fpga/README.md`](fpga/README.md),
+[downloads](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v1)). On the Tiny
+Tapeout demo board, `host/tdut_host.py` loads and runs programs from the board's RP2 (MicroPython).
 
 ## Documents
 
@@ -80,8 +95,9 @@ PLL, not a prototype.
 | `src/` | What LibreLane hardens: the generated top `tt_um_dual.v`, `config.json`, the SRAM blackbox stub, the Magic DRC abstract and the macro power scripts. |
 | `test/` | The Cyclesim suites and the vector/formal generators. |
 | `gl_test/` | The cocotb bench for the shipped Verilog and the gate-level netlist (CI's `gl_test` job). |
-| `formal/` | SymbiYosys proof of the FIFO. |
-| `fpga/` | FPGA fit-and-timing check for the Tang Nano 20K: a block-RAM stand-in for the SRAM macro, a top-level wrapper and pin constraints (`scripts/run_fpga_timing.sh`). |
+| `formal/` | SymbiYosys proofs of the FIFO and of Shadow (`formal/shadow/`), and the netlist-vs-RTL equivalence check (`formal/eqy/`). |
+| `fpga/` | Self-contained FPGA self-test demo for three boards, plus the Tang Nano 20K fit-and-timing check ([`fpga/README.md`](fpga/README.md)). |
+| `host/` | MicroPython driver for the Tiny Tapeout demo board: loads a program, checks the checksum, starts it ([`host/README.md`](host/README.md)). |
 | `tools/tdasm/` | The assembler and program loader. |
 | `scripts/` | Regression, Verilog generation, cocotb, formal and partial-flow runners; `maglef/` regenerates the SRAM DRC abstract; `blackbox_macro_gds.py` checks our own logic's DRC with the macro interior removed. |
 | `docs/` | `writeup.md` (the contest write-up), `info.md` (the Tiny Tapeout datasheet page) and `design/` (architecture, rationale and the October design note). |
@@ -93,13 +109,15 @@ purpose. Details, commands and the latest numbers: [`verification.md`](verificat
 
 - **Cyclesim (48 suites):** every block, and every program through the real `tt_um` pins, against independently
   written models of the other device.
-- **cocotb on the shipped Verilog (19 tests)** with IHP's vendor SRAM model, and **on the gate-level netlist (18)**.
+- **cocotb on the shipped Verilog (20 tests)** with IHP's vendor SRAM model, and **on the gate-level netlist (19)**,
+  including the demo-board host driver's exact load sequence.
 - **63 injected hardware faults**, each caught by the suites.
-- **Formal:** an unbounded SymbiYosys proof of the inter-engine FIFO.
+- **Formal:** an unbounded SymbiYosys proof of the inter-engine FIFO; an unbounded proof that Shadow of a Drive program
+  logs nothing; and the post-layout netlist proved equivalent to the RTL (eqy, 304 of 304 partitions).
 - **An independently written 10BASE-T receiving station** grading the Ethernet transmitter at its strictest settings.
 - **Physical:** LibreLane harden and TT precheck, clean.
 - **Assembler:** every `tdasm` example assembles to exactly the hardware's own vectors.
-- **FPGA:** fit and timing at 50 MHz on a Tang Nano 20K.
+- **FPGA:** the self-test demo on three boards (simulation-checked), and fit and timing at 50 MHz on a Tang Nano 20K.
 
 One command reruns all but the harden and the assembler: `scripts/run_regression.sh`.
 
