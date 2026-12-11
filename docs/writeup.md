@@ -225,6 +225,13 @@ cover statements show the proof isn't vacuous.
 inputs, cut at matched flip-flops: 304 of 304 partitions proved, and a single NAND2→NOR2 swap in the netlist is
 caught.
 
+**Someone else's decoders.** The benches' device models were written alongside the chip, so they could share a
+misreading of a protocol. As a check against that, sigrok's own protocol decoders, written by other people for real logic analysers, read the chip's pins in seven protocol simulations (UART, SPI, I2C, SWD, CAN, USB transmit, PS/2 to UART) and agree with the benches byte for byte. For CAN, sigrok's decoder (libsigrokdecode 0.5.3)
+reads data bytes from remote frames, which have none, so the script runs a copy with only that fixed. sigrok's
+PS/2 decoder reads 12 clock edges per 11-bit frame, so for PS/2 the check is the chip's UART output.
+sigrok also flags one bench frame: ID 0x7FF, which the original CAN 2.0 specification does not allow a node
+to send. The chip ACKs it. `scripts/run_sigrok.sh`, picture in `docs/img/sigrok.svg`.
+
 **The shipped Verilog and the gate-level netlist.** The Hardcaml simulations use a behavioral RAM and treat every
 register as rising-edge, so they can't see the real SRAM macros or the Manchester transmitter's falling-edge half.
 A cocotb bench loads and runs every program through the real pins on the exact `tt_um_dual.v` that gets hardened,

@@ -124,7 +124,7 @@ let load_and_go ~(sim : Sim.t) ~phys_prog ~protocol_prog =
 
 let () =
   Printf.printf "=== SPI master microcode through tt_um_dual's REAL pins (load path + pin arbitration) ===\n";
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "spi" (Sim.create tt_um_dual) in
   let inputs = Cyclesim.inputs sim in
   let outputs = Cyclesim.outputs sim in
   let cycle () = Cyclesim.cycle sim in

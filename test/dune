@@ -92,12 +92,12 @@
 (executable
  (name test_tt_um_dual_spi)
  (modules test_tt_um_dual_spi)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_tt_um_dual_i2c)
  (modules test_tt_um_dual_i2c)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name gen_vectors)
@@ -158,7 +158,7 @@
 (executable
  (name test_tt_um_dual_usb_tx)
  (modules test_tt_um_dual_usb_tx)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_clock_recovery)
@@ -218,17 +218,17 @@
 (executable
  (name test_tt_um_dual_uart)
  (modules test_tt_um_dual_uart)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_tt_um_dual_ps2)
  (modules test_tt_um_dual_ps2)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_tt_um_dual_swd)
  (modules test_tt_um_dual_swd)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_tt_um_dual_spi_target)
@@ -243,7 +243,7 @@
 (executable
  (name test_tt_um_dual_can)
  (modules test_tt_um_dual_can)
- (libraries hardcaml tt_core))
+ (libraries hardcaml tt_core vcd_env))
 
 (executable
  (name test_tt_um_dual_eth_tx)
@@ -259,3 +259,8 @@
  (name fig_shadow)
  (modules fig_shadow)
  (libraries hardcaml base tt_core))
+
+(library
+ (name vcd_env)
+ (modules vcd_env)
+ (libraries hardcaml))

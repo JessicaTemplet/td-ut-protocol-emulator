@@ -427,7 +427,7 @@ type obs = {
 }
 
 let run ?(phys_prog = phys_prog) ?(offset = 0.0) ?(jitter = 0) frames =
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "can" (Sim.create tt_um_dual) in
   let inputs = Cyclesim.inputs sim and outputs = Cyclesim.outputs sim in
   let checksum_ok = load_and_go ~sim ~phys_prog ~protocol_prog ~cfg_bytes in
   let tbit = Float.of_int bit_t *. (1.0 +. offset) in

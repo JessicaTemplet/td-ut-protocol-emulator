@@ -194,7 +194,7 @@ type result = {
    (byte, cycles of it already sent). [spike] > 0 adds a low pulse of that
    many cycles on CLK in the middle of every high phase of a frame. *)
 let run ?(phys_prog = phys_prog) ?(cfg_bytes = cfg_bytes) ?mid_frame ?(spike = 0) ?(give_up = false) frames =
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "ps2" (Sim.create tt_um_dual) in
   let checksum_ok = load_and_go ~sim ~phys_prog ~cfg_bytes in
   let spike_now = ref false in
   let inputs = Cyclesim.inputs sim in

@@ -192,7 +192,7 @@ type result = {
    offset), after [lead] cycles at [lead_level]. The default lead idles the
    line high past the program's 8-bit idle gate. *)
 let run ?(slot_bits = 22.0) ?slots ?(lead = 4000) ?(lead_level = 1) ~offset events =
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "uart" (Sim.create tt_um_dual) in
   let checksum_ok = load_and_go ~sim ~phys_prog ~protocol_prog in
   let inputs = Cyclesim.inputs sim in
   let outputs = Cyclesim.outputs sim in

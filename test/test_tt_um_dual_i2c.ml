@@ -155,7 +155,7 @@ let load_and_go ~(sim : Sim.t) ~phys_prog ~protocol_prog =
 
 let () =
   Printf.printf "=== I2C master READ microcode through tt_um_dual's REAL pins (open-drain SDA/SCL over uio) ===\n";
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "i2c" (Sim.create tt_um_dual) in
   let inputs = Cyclesim.inputs sim in
   let outputs = Cyclesim.outputs sim in
   let cycle () = Cyclesim.cycle sim in

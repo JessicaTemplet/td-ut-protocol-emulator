@@ -251,7 +251,7 @@ type result = {
 }
 
 let run ~acks ~bad_parity =
-  let sim = Sim.create tt_um_dual in
+  let sim = Vcd_env.wrap "swd" (Sim.create tt_um_dual) in
   let checksum_ok = load_and_go ~sim in
   let inputs = Cyclesim.inputs sim in
   let outputs = Cyclesim.outputs sim in

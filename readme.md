@@ -117,9 +117,12 @@ purpose. Details, commands and the latest numbers: [`verification.md`](verificat
 - **An independently written 10BASE-T receiving station** grading the Ethernet transmitter at its strictest settings.
 - **Physical:** LibreLane harden and TT precheck, clean.
 - **Assembler:** every `tdasm` example assembles to exactly the hardware's own vectors.
+- **sigrok:** sigrok's own protocol decoders, written by other people for real logic analysers, read the chip's pins in seven protocol simulations (UART, SPI, I2C, SWD, CAN, USB transmit, PS/2 to UART) and agree with the benches byte for byte (`scripts/run_sigrok.sh`).
 - **FPGA:** the self-test demo on three boards (simulation-checked), and fit and timing at 50 MHz on a Tang Nano 20K.
 
 One command reruns all but the harden and the assembler: `scripts/run_regression.sh`.
+
+![Seven protocols on the chip's pins, decoded by sigrok](docs/img/sigrok.svg)
 
 ## Reproduce
 
