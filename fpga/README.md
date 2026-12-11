@@ -59,21 +59,24 @@ light when the pin is low. The rerun period is 2^25 clocks (about 0.7 s at 50 MH
 
 ### The control
 
-Building with the parameter `BREAK_LOOPBACK` set to 1 loads the configuration with the loopback turned off, so the
-packet never comes back. The status LED must then blink fast (FAIL), with err on and ok off. The simulation checks
-both builds.
+A slow blink alone could be anything, so every board also has a control bitstream, `demo_<board>_control`, on the
+release. It is the same design with the parameter `BREAK_LOOPBACK` set to 1: the configuration loads with the
+loopback turned off, so the packet never comes back. **Run both:** the normal file must blink slowly (PASS), the
+control must blink fast (FAIL), with err on and ok off. The only difference between the two is that one byte of the
+configuration, so the pair shows the chip is really running the test. Build it with
+`CONTROL=1 scripts/run_fpga_demo.sh <board>`. The simulation checks both builds.
 
 ## Status
 
 Checked in simulation (`demo_tb.v`, the chip's RTL in iverilog): PASS on consecutive runs in 449 clocks, FAIL with
-the loopback broken, and the status blink rate. Each board builds and meets its own clock with margin (numbers
+the loopback broken, and the status blink rate. Each board, normal and control, builds and meets its own clock with margin (numbers
 from `scripts/run_fpga_demo.sh all`, open-source timing models):
 
 | Board | Logic | Block RAM | Max clock (board clock) |
 |---|---|---|---|
 | Tang Nano 20K | 6,840 LUT4 (32%), 2,662 FF | 6 of 46 | 77.7 MHz (27 MHz) |
 | ULX3S 85F | 6,988 LUT4 (8%), 2,662 FF | 6 of 208 | 50.8 MHz (25 MHz) |
-| OrangeCrab 25F | 7,000 LUT4 (28%), 2,661 FF | 6 of 56 | 50.2 MHz (48 MHz, the thinnest margin) |
+| OrangeCrab 25F | 6,988 LUT4 (28%), 2,660 FF | 6 of 56 | 49.1 MHz (24 MHz from the PLL; at the board's 48 MHz the control build missed timing) |
 
 **Not yet run on a real board.** If you run it, a photo or short video
 of the LEDs, and which board, is very welcome.

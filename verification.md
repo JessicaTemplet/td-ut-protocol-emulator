@@ -21,7 +21,7 @@ Tiny Tapeout's CI but not its infrastructure; CI has not run on this version yet
 | TT precheck | Pass |
 | `tdasm` (`tools/tdasm/test.sh`) | 15 examples assemble to exactly the cocotb vectors; 14 malformed sources refused |
 | FPGA fit (`scripts/run_fpga_timing.sh`, Tang Nano 20K) | 50 MHz met on three seeds (74.7 to 76.0 MHz). A fit-and-timing check, not a board build. Run on the previous RTL. |
-| FPGA self-test demo (`scripts/run_fpga_demo.sh`, `fpga/README.md`) | Simulation: PASS on consecutive runs in 449 clocks, FAIL with the loopback broken (the control). Bitstreams build and meet the board clock: Tang Nano 20K (77.7 MHz possible, 27 MHz board clock), ULX3S 85F (50.8 / 25 MHz), OrangeCrab (50.2 / 48 MHz). The Tang Nano 9K is too small. Not yet run on a board. |
+| FPGA self-test demo (`scripts/run_fpga_demo.sh`, `fpga/README.md`) | Simulation: PASS on consecutive runs in 449 clocks, FAIL with the loopback broken (the control). Bitstreams, normal and control, build and meet the clock: Tang Nano 20K (77.7 MHz possible, 27 MHz board clock), ULX3S 85F (50.8 / 25 MHz), OrangeCrab (49.1 MHz / 24 MHz from the PLL). Release `fpga-demo-v1` has all six. The Tang Nano 9K is too small. Not yet run on a board. |
 | Demo-board host driver (`host/tdut_host.py`) | The exact load sequence it plays, run in cocotb on the RTL and the gate-level netlist: checksum matches, self-test passes. The ttboard SDK calls have not run on a demo board. |
 
 ## Every layer
