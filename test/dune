@@ -264,3 +264,18 @@
  (name vcd_env)
  (modules vcd_env)
  (libraries hardcaml))
+
+(executable
+ (name test_tt_um_dual_onewire)
+ (modules test_tt_um_dual_onewire)
+ (libraries hardcaml tt_core vcd_env))
+
+(executable
+ (name test_tt_um_dual_modbus)
+ (modules test_tt_um_dual_modbus)
+ (libraries hardcaml tt_core vcd_env))
+
+(executable
+ (name test_tt_um_dual_dali)
+ (modules test_tt_um_dual_dali)
+ (libraries hardcaml tt_core vcd_env))

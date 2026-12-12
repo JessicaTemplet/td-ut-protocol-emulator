@@ -107,7 +107,7 @@ Tapeout demo board, `host/tdut_host.py` loads and runs programs from the board's
 Every claim has a test that fails if the claim is false, and the tests are checked by breaking the hardware on
 purpose. Details, commands and the latest numbers: [`verification.md`](verification.md).
 
-- **Cyclesim (48 suites):** every block, and every program through the real `tt_um` pins, against independently
+- **Cyclesim (51 suites):** every block, and every program through the real `tt_um` pins, against independently
   written models of the other device.
 - **cocotb on the shipped Verilog (20 tests)** with IHP's vendor SRAM model, and **on the gate-level netlist (19)**,
   including the demo-board host driver's exact load sequence.
@@ -118,6 +118,9 @@ purpose. Details, commands and the latest numbers: [`verification.md`](verificat
 - **Physical:** LibreLane harden and TT precheck, clean.
 - **Assembler:** every `tdasm` example assembles to exactly the hardware's own vectors.
 - **sigrok:** sigrok's own protocol decoders, written by other people for real logic analysers, read the chip's pins in seven protocol simulations (UART, SPI, I2C, SWD, CAN, USB transmit, PS/2 to UART) and agree with the benches byte for byte (`scripts/run_sigrok.sh`).
+- **Random trial:** three protocols drawn by a public random beacon from a list of ten committed beforehand (DALI,
+  Modbus RTU, 1-Wire), written afterwards with no hardware change. All three pass, and sigrok's decoders agree
+  ([`docs/random_trial.md`](docs/random_trial.md), `scripts/run_sigrok_trial.sh`).
 - **FPGA:** the self-test demo on three boards (simulation-checked), and fit and timing at 50 MHz on a Tang Nano 20K.
 
 One command reruns all but the harden and the assembler: `scripts/run_regression.sh`.

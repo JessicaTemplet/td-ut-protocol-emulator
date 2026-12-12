@@ -20,13 +20,18 @@ node), where something else sets the pace and the chip has to keep up. Ethernet 
 hardware: a generic Manchester transmitter that uses both clock edges, because no program can put an edge half a
 clock in.
 
+To take my own choice out of it, I also committed a list of ten protocols with no programs, and let a public
+random beacon pick three after the commit was pushed. It picked DALI, Modbus RTU and 1-Wire. All three run, with no
+change to the hardware ([`random_trial.md`](random_trial.md), and section 2).
+
 | | |
 |---|---|
 | Programs (13) | SPI master, I2C master, UART echo, PS/2 keyboard to UART bridge, SWD host, SPI target, I2C target, CAN node (standard and extended frames), USB low-speed receive and transmit, 10 Mbit Ethernet receive and transmit, 10BASE-T link |
+| Random trial | 3 of 3 pass: DALI receiver, Modbus RTU server, 1-Wire bus master, drawn by drand from a list of 10 committed beforehand. No hardware change. sigrok's decoders agree. |
 | Hardware changes for the six late programs | None. Same RTL, same hardened layout. Ethernet transmit added one generic unit (section 2). |
 | Clock | 50 MHz, timing met at all three corners (worst setup slack +0.79 ns, worst hold +0.075 ns, worst case across corners) |
 | Area | 8x4 tiles, 44.0% utilization, six IHP 512x8 SRAM macros |
-| Verification | 48 Cyclesim suites, 20 cocotb tests on the shipped Verilog (19 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, an unbounded formal proof that Shadow of a Drive program logs nothing (which found two RTL bugs, both fixed), the post-layout netlist proved equivalent to the RTL (304 of 304 partitions), 63 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
+| Verification | 51 Cyclesim suites, 20 cocotb tests on the shipped Verilog (19 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, an unbounded formal proof that Shadow of a Drive program logs nothing (which found two RTL bugs, both fixed), the post-layout netlist proved equivalent to the RTL (304 of 304 partitions), 63 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
 | FPGA | Not run on a board yet. A self-contained self-test bitstream exists for three boards (Tang Nano 20K, ULX3S, OrangeCrab), checked in simulation; the Verilog also meets 50 MHz on a Tang Nano 20K. |
 | Toolchain | `tdasm`, an assembler and loader with 15 example programs |
 | Unusual tricks | Shadow mode (the same program generates traffic *or* checks a real device against it), on-chip loopback self-test, CRC syndrome readout for locating a flipped bit, a timing-margin warning before the CRC starts failing |
@@ -112,6 +117,29 @@ side sets the pace and a slow decision is a missed bit. Each target got there wi
 - **CAN extended frames.** The bit pipe finds a CRC at a byte boundary. A standard CAN frame can be padded so its
   CRC lands on one; an extended frame's CRC always ends four bits past one. µE0 now follows CAN's stuffing rule
   itself and pushes a marker for every stuff bit, so µE1 can count its way to the CRC. Pure program change.
+
+### Three protocols picked at random
+
+Every program above was chosen by me, which leaves room to argue that I chose what the hardware happened to suit.
+So before writing any more, I committed a list of ten protocols the chip had no program for (1-Wire, DMX512, LIN,
+HDMI-CEC, NEC infrared, Wiegand, WS2812, DALI, I2S, Modbus RTU), each with what its program would have to do, plus
+a script that picks three using a drand beacon round that had not been published yet. The commit reached GitHub
+2.5 hours before that round. The rules: no change under `lib/`, `src/` or `bin/`, anything unfinished counts as a
+fail, no redraw.
+
+The draw picked DALI, Modbus RTU and 1-Wire. All three pass their benches and sigrok's decoders:
+
+- **DALI receiver.** Bi-phase at 1200 bit/s. Every bit is timed from the last mid-bit edge, so a sender ±12% off
+  still decodes (the standard allows ±10%).
+- **Modbus RTU server.** µE1 checks the request bit by bit, and the transmit pipe generates the reply's CRC-16.
+  Requests for anyone else are skipped using Modbus's own 3.5-character silence, which µE1 asks for over a looped
+  pin.
+- **1-Wire bus master.** Every slot is the same code: an open-drain EMIT_TX writes the bit, and a read slot is a
+  write-1 slot. The transmit pipe counts the slots, and the receive pipe checks the ROM's CRC-8.
+
+Two first attempts failed, both noted in [`random_trial.md`](random_trial.md). The DALI program sent its UART
+bytes bit-reversed, because both pipes shared an MSB-first profile, and one instruction fixed it. The Modbus bench
+had the load checksum wrong. Neither was a hardware problem.
 
 ### Ethernet transmit, the one that needed hardware
 
