@@ -10,11 +10,11 @@ Tiny Tapeout's CI but not its infrastructure; CI has not run on this version yet
 
 | Check | Result |
 |---|---|
-| Cyclesim suites (`scripts/run_regression.sh`) | 48 of 48 pass in the full run. The three random-trial suites, added after it, pass on their own (below). |
+| Cyclesim suites (`scripts/run_regression.sh`) | 51 of 51 pass in the full run of 2026-12-15 (commit `e3c2169`, same RTL md5), the three random-trial suites included. Verilog generation matched the committed copy, the vectors matched, 63 of 63 injected faults caught, FIFO proof passed. |
 | Random trial (`docs/random_trial.md`) | 3 of 3 pass, run on their own 2026-12-12: `test_tt_um_dual_dali` (9 checks), `test_tt_um_dual_modbus` (12), `test_tt_um_dual_onewire` (22). Drawn by drand quicknet round 34737412 from a list committed in `ec42346`. `git diff ec42346 -- lib/ src/ bin/` is empty. |
 | sigrok decoders on the random trial (`scripts/run_sigrok_trial.sh`) | 11 of 11 checks pass: DALI frames on the bus equal the chip's UART output; Modbus request and reply decode to exactly 10 rows with both CRCs correct and the value 0x1234; 1-Wire reset, presence, Read ROM and the device's ROM on the bus, and the same 8 bytes on the chip's UART. |
 | Injected hardware faults (`scripts/run_tx_mutation_test.sh`) | 63 of 63 caught. None of the 63 is an equivalent mutant (an equivalent one could not be caught). One candidate is left out on purpose: a rounding change in the clock recovery that moves the learned period by 0.02 cycle, below what any test can separate from jitter. |
-| cocotb on the shipped Verilog with the vendor SRAM model | 20 of 20 pass (19 in the full run; `host_driver_loads_self_test`, added after it, run on its own) |
+| cocotb on the shipped Verilog with the vendor SRAM model | 20 of 20 pass, run together on 2026-12-15 (38 minutes) |
 | cocotb on the hardened gate-level netlist | 19 of 19 pass (18 in the full run, 42 minutes; the host-driver test on its own); `ethernet_link_strict_partner` skipped (11 link pulses is too long for gate-level simulation; the same program runs against the lenient partner) |
 | FIFO formal proof (SymbiYosys, PDR) | Proved, six covers reached |
 | Shadow formal proof (`scripts/run_formal_shadow.sh`) | Shadow of a Drive program logs nothing: proved for every program and every input, unbounded, in three parts (below). It found two holes, both fixed in the RTL: a compare landing in the first cycles of a Manchester frame logged a false mismatch (Shadow of the shipped Ethernet transmit at settle 2 or 3), and a compare already due could fire in the cycle the comparator was turned off. |
