@@ -24,6 +24,17 @@ result does not depend on the board's clock frequency (no PLL).
 | err | load checksum wrong, DONE without PASS, or no DONE in time |
 | alive | toggles at every rerun, about once a second |
 
+It also prints one line per run on a serial port (115200 8N1), so the result can be read as text:
+
+```
+run 0000: PASS chk=ok done=1 ok=1
+run 0001: PASS chk=ok done=1 ok=1
+```
+
+The control prints `FAIL` and `ok=0`. `chk=BAD` means the load checksum was wrong. On the Tang Nano 20K this is the
+onboard USB serial port, the second port of the USB debugger (for example `tio -b 115200 /dev/ttyUSB1` on Linux).
+The ULX3S uses its FTDI port. The OrangeCrab has no USB serial port, so it shows LEDs only.
+
 The status LED is the one to look at: blinking reads the same whichever way the board wires its LEDs. On a board
 whose LEDs light low, the other four show inverted if `LED_ACTIVE_LOW` is set wrong.
 
@@ -78,5 +89,11 @@ from `scripts/run_fpga_demo.sh all`, open-source timing models):
 | ULX3S 85F | 6,988 LUT4 (8%), 2,662 FF | 6 of 208 | 50.8 MHz (25 MHz) |
 | OrangeCrab 25F | 6,988 LUT4 (28%), 2,660 FF | 6 of 56 | 49.1 MHz (24 MHz from the PLL; at the board's 48 MHz the control build missed timing) |
 
-**Not yet run on a real board.** If you run it, a photo or short video
-of the LEDs, and which board, is very welcome.
+**Run on a real Tang Nano 20K** on 2026-12-14, thanks to Carl Karsten, who connected his board to
+[fpgas.online](https://fpgas.online/) (pi21, at Pumping Station: One in Chicago). Both release bitstreams were loaded
+into SRAM with `openFPGALoader` on the board's Raspberry Pi and watched over the site's camera. The normal file showed
+the PASS pattern: ok and done steady on, err off, status and alive blinking. The control file changed the pattern to
+FAIL. The camera overexposes the LEDs, so the blink rates were not measured.
+
+The ULX3S and OrangeCrab bitstreams have not been run on a board yet. If you run one, a photo or short video of the
+LEDs, and which board, is very welcome.

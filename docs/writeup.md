@@ -32,7 +32,7 @@ change to the hardware ([`random_trial.md`](random_trial.md), and section 2).
 | Clock | 50 MHz, timing met at all three corners (worst setup slack +0.79 ns, worst hold +0.075 ns, worst case across corners) |
 | Area | 8x4 tiles, 44.0% utilization, six IHP 512x8 SRAM macros |
 | Verification | 51 Cyclesim suites, 20 cocotb tests on the shipped Verilog (19 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, an unbounded formal proof that Shadow of a Drive program logs nothing (which found two RTL bugs, both fixed), the post-layout netlist proved equivalent to the RTL (304 of 304 partitions), 63 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
-| FPGA | Not run on a board yet. A self-contained self-test bitstream exists for three boards (Tang Nano 20K, ULX3S, OrangeCrab), checked in simulation; the Verilog also meets 50 MHz on a Tang Nano 20K. |
+| FPGA | The self-contained self-test passes on a real Tang Nano 20K, and its control build fails, run on Carl Karsten's board through fpgas.online. Bitstreams for the ULX3S and OrangeCrab are checked in simulation only. The Verilog also meets 50 MHz on a Tang Nano 20K. |
 | Toolchain | `tdasm`, an assembler and loader with 15 example programs |
 | Unusual tricks | Shadow mode (the same program generates traffic *or* checks a real device against it), on-chip loopback self-test, CRC syndrome readout for locating a flipped bit, a timing-margin warning before the CRC starts failing |
 
@@ -300,11 +300,14 @@ fails if any committed copy is stale, so the repository can't quietly drift from
   has been plugged into a real partner. The station model checks timing, framing, the CRC and the link rules, and
   says nothing about amplitude, pulse shape, the pads or the cable. No auto-negotiation; an auto-negotiating
   partner falls back on seeing plain link pulses.
-- **FPGA: as far as it goes without a board.** On a Tang Nano 20K, with block RAM for the SRAM macros: 30% of the
+- **FPGA: one board run.** On a Tang Nano 20K, with block RAM for the SRAM macros: 30% of the
   LUTs, 74.7 to 76.0 MHz on three seeds (an earlier build gave 62.1, so I'd count on about 60). Open-source timing
   models, arbitrary pins, no PLL: a fit-and-timing check, not a prototype. There is also a self-contained demo
   ([`fpga/README.md`](../fpga/README.md)): a sequencer loads the loopback self-test over the chip's own loader pins and
-  shows PASS on an LED, with a control build that must FAIL.
+  shows PASS on an LED, with a control build that must FAIL. Carl Karsten connected his Tang Nano 20K to
+  fpgas.online so I could run both remotely: the normal file showed PASS and the control showed FAIL. That was
+  watched over a webcam that overexposes the LEDs, so it shows the pattern, not the blink rates. It is the
+  self-test only, at 27 MHz, not a protocol against outside hardware.
 - **This is simulation and gate-level evidence, not silicon.** The chip hasn't been fabricated.
 
 ## 7. Using it

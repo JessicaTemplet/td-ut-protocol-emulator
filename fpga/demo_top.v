@@ -18,6 +18,10 @@
 //   led_err     load checksum wrong, DONE without PASS, or no DONE in time
 //   led_alive   toggles at every rerun
 //
+// After every run it also prints one line on uart_tx (8N1, CLK_HZ / BAUD), for
+// example "run 001A: PASS chk=ok done=1 ok=1". The run number is hex and counts
+// from power-up. On the Tang Nano 20K this is the onboard USB serial port.
+//
 // BREAK_LOOPBACK=1 loads the configuration with the loopback turned off, so
 // the packet never comes back: a control that must give FAIL.
 module demo_top #(
@@ -25,10 +29,13 @@ module demo_top #(
   parameter RERUN_BITS = 25,   // rerun every 2^25 clocks: 1.2 s at 27 MHz
   parameter BLINK_SLOW = 24,   // PASS blink: clock / 2^25
   parameter BLINK_FAST = 21,   // FAIL blink: 8x faster
-  parameter BREAK_LOOPBACK = 0
+  parameter BREAK_LOOPBACK = 0,
+  parameter CLK_HZ = 27_000_000,
+  parameter BAUD = 115_200
 ) (
   input  clk,
-  output led_status, output led_ok, output led_done, output led_err, output led_alive
+  output led_status, output led_ok, output led_done, output led_err, output led_alive,
+  output uart_tx
 );
 `include "selftest_rom.vh"
 
@@ -106,6 +113,68 @@ module demo_top #(
       end
       default: ;  // S_END: hold until the next rerun
     endcase
+  end
+
+  // ---- serial report: one line per run --------------------------------------
+  localparam integer BAUD_DIV = CLK_HZ / BAUD;
+  localparam MSG_LEN = 36;  // "run XXXX: PASS chk=ok done=1 ok=1\r\n"
+  reg        end_q = 1'b0;       // a run ends when state enters S_END
+  reg        sending = 1'b0;
+  reg [15:0] run_no = 16'd0;
+  reg [15:0] r_no = 16'd0;
+  reg        r_pass = 1'b0, r_bad = 1'b0, r_done = 1'b0, r_ok = 1'b0;
+  reg [5:0]  ch = 6'd0;
+  reg [3:0]  bitn = 4'd0;
+  reg [15:0] baud_cnt = 16'd0;
+  reg [9:0]  shifter = 10'h3FF;
+  reg        tx = 1'b1;
+  assign uart_tx = tx;
+
+  function [7:0] hexc(input [3:0] n);
+    hexc = n < 10 ? 8'd48 + n : 8'd55 + n;
+  endfunction
+  function [7:0] msg(input [5:0] i);
+    case (i)
+      0: msg = "r"; 1: msg = "u"; 2: msg = "n"; 3: msg = " ";
+      4: msg = hexc(r_no[15:12]); 5: msg = hexc(r_no[11:8]); 6: msg = hexc(r_no[7:4]); 7: msg = hexc(r_no[3:0]);
+      8: msg = ":"; 9: msg = " ";
+      10: msg = r_pass ? "P" : "F"; 11: msg = r_pass ? "A" : "A";
+      12: msg = r_pass ? "S" : "I"; 13: msg = r_pass ? "S" : "L";
+      14: msg = " "; 15: msg = "c"; 16: msg = "h"; 17: msg = "k"; 18: msg = "=";
+      19: msg = r_bad ? "B" : "o"; 20: msg = r_bad ? "A" : "k"; 21: msg = r_bad ? "D" : " ";
+      22: msg = r_bad ? " " : "d"; 23: msg = r_bad ? "d" : "o"; 24: msg = r_bad ? "o" : "n";
+      25: msg = r_bad ? "n" : "e"; 26: msg = r_bad ? "e" : "=";
+      27: msg = r_bad ? "=" : (r_done ? "1" : "0");
+      28: msg = r_bad ? (r_done ? "1" : "0") : " ";
+      29: msg = r_bad ? " " : "o"; 30: msg = r_bad ? "o" : "k"; 31: msg = r_bad ? "k" : "=";
+      32: msg = r_bad ? "=" : (r_ok ? "1" : "0");
+      33: msg = r_bad ? (r_ok ? "1" : "0") : " ";
+      34: msg = 8'd13; default: msg = 8'd10;
+    endcase
+  endfunction
+
+  always @(posedge clk) begin
+    end_q <= state == S_END;
+    if (!sending) begin
+      tx <= 1'b1;
+      if (state == S_END && !end_q) begin  // latch this run's result
+        sending <= 1'b1; ch <= 6'd0; bitn <= 4'd0; baud_cnt <= 16'd0;
+        r_no <= run_no; run_no <= run_no + 1'b1;
+        r_pass <= ~res_err; r_bad <= load_bad; r_done <= res_done; r_ok <= res_ok;
+      end
+    end else if (baud_cnt != 0) begin
+      baud_cnt <= baud_cnt - 1'b1;
+    end else begin
+      baud_cnt <= BAUD_DIV - 1;
+      if (bitn == 0) begin shifter <= {1'b1, msg(ch), 1'b0}; tx <= 1'b0; bitn <= 4'd1; end
+      else begin
+        tx <= shifter[bitn];
+        if (bitn == 9) begin
+          bitn <= 4'd0;
+          if (ch == MSG_LEN - 1) sending <= 1'b0; else ch <= ch + 1'b1;
+        end else bitn <= bitn + 1'b1;
+      end
+    end
   end
 
   wire pass = have_result & ~res_err;

@@ -28,7 +28,7 @@ sim() {
     local d=""; [ -n "$v" ] && d="-DBREAK"
     iverilog -g2012 $d -I fpga -o "$OUT/tb$v" fpga/demo_tb.v $SRC || return 1
     echo "== sim ${v:-normal}${v:+ (loopback broken, must FAIL)}"
-    vvp -n "$OUT/tb$v" | grep -E '^(run|status|RESULT)' | tee "$OUT/sim$v.log"
+    vvp -n "$OUT/tb$v" | grep -E '^(run|status|uart|RESULT)' | tee "$OUT/sim$v.log"
     grep -q 'RESULT: PASS' "$OUT/sim$v.log" || rc=1
   done
   return $rc
@@ -70,7 +70,7 @@ board() {
   case "$1" in
     tangnano20k) gowin tangnano20k GW2AR-LV18QN88C8/I7 GW2A-18C fpga/boards/tangnano20k.cst ;;
     ulx3s)       local s=${ULX3S_SIZE:-85}  # ULX3S LEDs are lit high
-                 ecp5 "ulx3s_${s}f" "${s}k" CABGA381 fpga/boards/ulx3s.lpf demo_top 25 "chparam -set LED_ACTIVE_LOW 0 demo_top;" ;;
+                 ecp5 "ulx3s_${s}f" "${s}k" CABGA381 fpga/boards/ulx3s.lpf demo_top 25 "chparam -set LED_ACTIVE_LOW 0 demo_top; chparam -set CLK_HZ 25000000 demo_top;" ;;
     orangecrab)  ecp5 orangecrab 25k CSFBGA285 fpga/boards/orangecrab.pcf orangecrab_top 24 ;;
     *) echo "unknown board $1"; return 1 ;;
   esac
