@@ -66,8 +66,8 @@ plotted by `scripts/plot_shadow.py`).*
 **Hardware evidence.** Not fabricated yet. The 8x4 layout hardens clean at 50 MHz (DRC, LVS, antenna, timing at all
 three corners, TT precheck) and the post-layout netlist passes the same cocotb bench as the RTL. The shipped Verilog
 also runs on an FPGA as a self-contained self-test (no host, no wiring): bitstreams for the Tang Nano 20K, the ULX3S and
-the OrangeCrab, checked in simulation. The Tang Nano 20K pair has run on a real board, thanks to Carl Karsten: PASS, and
-the control shows FAIL ([`fpga/README.md`](fpga/README.md),
+the OrangeCrab, checked in simulation. The Tang Nano 20K pair has run on a real board, thanks to Carl Karsten: it
+prints PASS on its serial port, and the control prints FAIL ([`fpga/README.md`](fpga/README.md),
 [downloads](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v1)). On the Tiny
 Tapeout demo board, `host/tdut_host.py` loads and runs programs from the board's RP2 (MicroPython).
 

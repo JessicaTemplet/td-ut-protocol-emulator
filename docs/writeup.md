@@ -306,8 +306,10 @@ fails if any committed copy is stale, so the repository can't quietly drift from
   ([`fpga/README.md`](../fpga/README.md)): a sequencer loads the loopback self-test over the chip's own loader pins and
   shows PASS on an LED, with a control build that must FAIL. Carl Karsten connected his Tang Nano 20K to
   fpgas.online so I could run both remotely: the normal file showed PASS and the control showed FAIL. That was
-  watched over a webcam that overexposes the LEDs, so it shows the pattern, not the blink rates. It is the
-  self-test only, at 27 MHz, not a protocol against outside hardware.
+  watched over a webcam that overexposes the LEDs, so it shows the pattern, not the blink rates. So I added a
+  serial line per run and ran it again: the normal file printed `PASS chk=ok done=1 ok=1` on every line read, 752
+  runs, and the control printed `FAIL chk=ok done=1 ok=0` from its first run. It is the self-test only, at 27 MHz,
+  not a protocol against outside hardware.
 - **This is simulation and gate-level evidence, not silicon.** The chip hasn't been fabricated.
 
 ## 7. Using it

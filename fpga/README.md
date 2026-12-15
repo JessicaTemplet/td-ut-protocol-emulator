@@ -95,5 +95,21 @@ into SRAM with `openFPGALoader` on the board's Raspberry Pi and watched over the
 the PASS pattern: ok and done steady on, err off, status and alive blinking. The control file changed the pattern to
 FAIL. The camera overexposes the LEDs, so the blink rates were not measured.
 
+The same evening the `fpga-demo-v2` bitstreams, which also print the result on the serial port, were run the same
+way and read on the Pi. The normal file printed lines like these, with every line read saying PASS, up to run 02EF
+(752 runs since it was loaded):
+
+```
+run 02EE: PASS chk=ok done=1 ok=1
+run 02EF: PASS chk=ok done=1 ok=1
+```
+
+Loading the control restarted the count and printed FAIL on every run, the same line the simulation gives:
+
+```
+run 0000: FAIL chk=ok done=1 ok=0
+run 0001: FAIL chk=ok done=1 ok=0
+```
+
 The ULX3S and OrangeCrab bitstreams have not been run on a board yet. If you run one, a photo or short video of the
 LEDs, and which board, is very welcome.
