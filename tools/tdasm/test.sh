@@ -1,9 +1,10 @@
 #!/bin/bash
-# Builds tdasm and checks it two ways:
+# Builds tdasm and checks it three ways:
 #  1. the examples assemble to exactly the words, prescale and
 #     config that the Hardcaml project's gen_vectors.ml produces (the
-#     vectors cocotb replays against the shipped Verilog), and
-#  2. every file in tests/bad is refused with the expected message.
+#     vectors cocotb replays against the shipped Verilog),
+#  2. every file in tests/bad is refused with the expected message, and
+#  3. .profile and .loopback bytes land at the right config index.
 #
 #   ./test.sh [path-to-repo-root]     (default: the repo this folder is in)
 #

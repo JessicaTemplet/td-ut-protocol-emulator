@@ -1,5 +1,8 @@
 # Design note: transmit path, bit-clock recovery, 10 Mbit Ethernet receive, link-health reporting
 
+*Note added later: all of sections 2 to 5 have since been built, not always as proposed here. See Deviations 8 to 11
+in [`design_rationale.txt`](design_rationale.txt). The rest is the proposal as it was written.*
+
 Status: proposal for review. Nothing here is built. Written 2026-10-14 against the design on
 `main` at `a7efa34` (tt_um_dual, 6x4, 3,704 cells + 4 SRAM macros, about 17% of the die used).
 

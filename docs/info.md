@@ -7,8 +7,8 @@ UART/SPI/I2C block. Programs (16-bit microcode words) are loaded over
 a byte-serial protocol using `ui_in`/`uio_in`, then the core is
 released to run against real pins.
 
-For framed, fast protocols uE0 has two generic hardware primitives (not
-protocol blocks), both off unless a program configures them:
+For framed, fast protocols uE0 has generic hardware helpers (not
+protocol blocks), each off unless a program configures or uses it:
 
 * **Bit pipe**: one `PIPE_BIT` instruction per bit performs NRZI decode,
   bit un-stuffing, a configurable CRC (width, polynomial, reflection,
@@ -20,10 +20,21 @@ protocol blocks), both off unless a program configures them:
   held at least `min_gap` clocks, which drops a bounce right after a
   real edge without delaying the edge (both from the config; 0 and 0 =
   bypass).
+* **Clock recovery**: a digital PLL places the sample point mid-bit, so a
+  receiver tolerates a sender whose clock is off. It also decodes
+  Manchester (10 Mbit Ethernet receive).
 * **Manchester transmit**: one `EMIT_TX` instruction (with `run`) sends a whole
   frame from the transmit pipe (CRC appended) as a Manchester line on
   both clock edges, so 10 Mbit Ethernet at 50 MHz gets its mid-bit edge
   exactly 2.5 clocks in.
+
+**Shadow mode**: either engine can run the same program with its pads
+released, so every pin it would drive is checked against the wire
+instead. That turns a program that emulates a device into one that checks
+a real device. Mismatches are logged (64 records per engine) and read back
+over `ui_in`/`uo_out` after `go`; the readout pins are in the pinout
+table. Configuration bytes 25 to 29 set the mode and the settle delays
+(`lib/profile_table.ml`).
 
 This `tt_um_dual` target is the dual-engine core wired onto real
 `tt_um` pins. See `readme.md` and `build_log.md` in the repository for the
@@ -33,7 +44,7 @@ architecture, verification and design rationale (`docs/design/`).
 
 ### First: self-test with nothing attached
 
-On the demo board: have the RP2040 strobe in the byte sequence from
+On the demo board: have the RP2 microcontroller strobe in the byte sequence from
 `tdasm tools/tdasm/examples/selftest.tds --load selftest.load`, pulse
 `go`, and watch `uio[4]` (PASS) and `uio[5]` (DONE). Nothing else needs
 to be connected.
@@ -57,7 +68,7 @@ selecting `uE0`/`uE1` via `uio_in[3]`. Pulse `go`, then drive/observe
 running XOR checksum of everything loaded (config bytes included) until
 `go`. See `lib/dual_loader.ml`, `test/test_tt_um_dual.ml` and
 `test/test_tt_um_dual_usb.ml` for the exact bit-level protocol and worked
-examples (SPI, I2C and USB low-speed receive run through these pins).
+examples; every example program runs through these pins.
 `tools/tdasm/examples/` has assembler sources for every demonstrated
 program: SPI and I2C masters, USB low-speed receive and transmit, 10
 Mbit Ethernet receive and transmit (with 10BASE-T link pulses), the

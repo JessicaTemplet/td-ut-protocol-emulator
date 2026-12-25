@@ -1,15 +1,19 @@
 # Build log: TD-µT protocol emulator (Tiny Tapeout, IHP CMOS5L)
 
-## Current status (2026-12-06)
+## Current status (2026-12-24)
 
 - **Target:** `tt_um_dual`, IHP `ihp-sg13cmos5l`, 8x4 tiles, 50 MHz. Deadline **2027-01-18**.
-- **Size:** 26,161 standard cells (2,578 flops, 6,978 repair buffers) + 6 SRAM macros, 43.9% utilization, 10.8 mW.
-- **Timing:** met at all three corners. Worst setup +0.525 ns (slow), worst hold +0.061 ns (fast).
-- **Sign-off (local, same steps as TT CI):** Magic DRC 0, route DRC 0, LVS clean, antenna 0, TT precheck pass.
-- **Tests:** 48 Cyclesim suites; 62 of 62 injected faults caught; cocotb 19 of 19 on the shipped Verilog, 18 of 18
-  on the gate-level netlist (one too long for gate level, skipped); FIFO formal proof; FPGA fit at 50 MHz.
-- **Programs:** 13, covering SPI, I2C, UART, PS/2, SWD, CAN, USB low speed and 10 Mbit Ethernet.
-- **Not done:** CI on the 8x4 version (not pushed yet), submission, a real board.
+- **Size:** 26,405 standard cells (2,578 flops, 7,147 repair buffers) + 6 SRAM macros, 44.0% utilization, 11.0 mW.
+- **Timing:** met at all three corners. Worst setup +0.792 ns (slow), worst hold +0.075 ns (fast).
+- **Sign-off:** Magic DRC 0, route DRC 0, LVS clean, antenna 0, TT precheck pass. CI (`gds`, `precheck`, `gl_test`,
+  `viewer`, `docs`) passes on `25590ac`.
+- **Tests:** 51 Cyclesim suites; 63 of 63 injected faults caught; cocotb 20 of 20 on the shipped Verilog, 19 of 19
+  on the gate-level netlist (one too long for gate level, skipped); formal proofs of the FIFO and of Shadow; the netlist
+  proved equivalent to the RTL; FPGA fit at 50 MHz.
+- **Programs:** 13, covering SPI, I2C, UART, PS/2, SWD, CAN, USB low speed and 10 Mbit Ethernet, plus the random
+  trial's DALI, Modbus RTU and 1-Wire.
+- **On hardware:** the self-test has run on a real Tang Nano 20K (PASS, and FAIL for the control).
+- **Not done:** submission, a protocol against outside hardware, silicon.
 - Every check and its command: [`verification.md`](verification.md). Contest write-up: [`docs/writeup.md`](docs/writeup.md).
 
 Below: the original plan item by item, then the **Build log** (every bug, dead end and measurement, oldest first).
@@ -21,38 +25,41 @@ Reasons behind the larger changes of direction are in `docs/design/design_ration
 |---|---|---|---|
 | 1 | Verify the RAM macro assumption | **Done** | A 512x16 macro exists only as dual-port at 12 tiles (half the chip). Switched to two single-port 512x8 macros per engine. |
 | 2 | RAM sharing + dual-engine load path on real pins | **Done** | Separate memory per engine; `dual_loader.ml` (adds `engine_sel`) and `tt_um_dual` wired onto the `tt_um` pins, with a documented per-pin arbitration policy. |
-| 3 | Early synthesis pass | **Done, and it changed the project** | Found instruction RAM inferred as ~16,000 flip-flops (118,642 cells, ~5x over budget); fixed with the hard SRAM macro. Also uncovered the wrong-process problem (see below). Final: 1,926 standard cells + 4 macros. |
+| 3 | Early synthesis pass | **Done, and it changed the project** | Found instruction RAM inferred as ~16,000 flip-flops (118,642 cells, ~5x over budget); fixed with the hard SRAM macro. Also uncovered the wrong-process problem (see below). After the fix: 1,926 standard cells + 4 macros. |
 | 4 | SPI, then I2C microcode | **Done** | Both run in Cyclesim, through the real `tt_um_dual` pins, and on the shipped Verilog + hardened netlist in cocotb. I2C uses the open-drain pin path. |
 | 5 | Formal verification of the FIFO | **Done for the FIFO** | SymbiYosys unbounded proof (PDR) of order/flags/drop semantics and pop-/push-liveness, with covers; plus a bounded-exhaustive check of all 4^10 sequences. System-level "no deadlock" across both engines is directed simulation on top of the proved FIFO contract. |
 | 6 | Hardware NRZI / bit-stuffing / CRC, then glitch filter | **Done** | `lib/bitpipe.ml`: one configurable unit, one `PIPE_BIT` instruction per bit (USB low speed and CAN are two configurations); `lib/glitch_filter.ml`: N-consecutive-samples filter. Checked against an independent transmitter, real USB vectors (SETUP token, GET_DESCRIPTOR CRC16), 300 random USB packets, 300 random CAN frames, all single-bit corruptions. Second stage (interval check, `min_gap` in profile byte 15) added later, see Build log section 19. |
 | 7 | Demonstrate one high-speed protocol (USB low-speed or CAN) | **Done (USB low speed, receive)** | A four-instruction loop receives USB low-speed packets on the dual-engine core, through the real pins and in cocotb on the shipped Verilog. The same program keeps up down to 8 cycles per bit (6.25 Mbit/s at 50 MHz). Since then: USB transmit, per-edge resync (clock recovery), CAN, and 10 Mbit Ethernet receive and transmit. |
-| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. Current (8x4, everything in): 26,161 standard cells + 6 macros, 43.9% utilization, setup WNS +0.525 ns, hold WNS +0.061 ns, all checks clean (Build log section 19). |
-| 9 | Freeze the tape-out target | **Done** | `tt_um_dual`. `tt_um_logic` and `tt_um_system` are still generated as tested fallbacks. |
-| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. Pushed to GitHub; CI green on `a7efa34` (6x4, gds, precheck, gl_test, viewer). The 8x4 work is not pushed yet, so CI has not run on it. Remaining: push, CI, submit. |
+| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. Current (8x4, everything in): 26,405 standard cells + 6 macros, 44.0% utilization, setup WNS +0.792 ns, hold WNS +0.075 ns, all checks clean (Build log section 20). |
+| 9 | Freeze the tape-out target | **Done** | `tt_um_dual`. `tt_um_template` and `tt_um_system` are still generated (into `build/`) as tested fallbacks. |
+| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. The 8x4 version is on GitHub and CI is green on it (`25590ac`: gds, precheck, gl_test, viewer, docs). Remaining: submit. |
 
 ## Verified so far
 
-- 48 Cyclesim suites (`scripts/run_regression.sh`), covering every block and every program through the real
+- 51 Cyclesim suites (`scripts/run_regression.sh`), covering every block and every program through the real
   `tt_um_dual` pins
-- 62 injected hardware faults, each caught (`scripts/run_tx_mutation_test.sh`)
+- 63 injected hardware faults, each caught (`scripts/run_tx_mutation_test.sh`)
 - FIFO bounded-exhaustive check and SymbiYosys unbounded proof, each mutation-checked so they can fail
-- cocotb on the shipped `tt_um_dual.v` with the vendor SRAM model: 19 of 19; on the hardened 8x4 gate-level netlist:
-  18 of 18, with the strict 10BASE-T link test skipped (11 link pulses is too long at gate level)
+- SymbiYosys unbounded proof that Shadow of a Drive program logs nothing (`scripts/run_formal_shadow.sh`)
+- Netlist against RTL with Yosys eqy: 304 of 304 partitions proved (`scripts/run_eqy.sh`)
+- cocotb on the shipped `tt_um_dual.v` with the vendor SRAM model: 20 of 20; on the hardened 8x4 gate-level netlist:
+  19 of 19, with the strict 10BASE-T link test skipped (11 link pulses is too long at gate level)
 - An independently written model of a 10BASE-T receiving station checking the transmitted line in cocotb
-- Physical (8x4, 50 MHz): LVS clean, Magic DRC 0, route DRC 0, antenna 0, setup WNS +0.525 ns, hold WNS +0.061 ns,
+- sigrok's decoders on seven protocol suites (10 of 10 checks) and on the random trial (11 of 11)
+- Physical (8x4, 50 MHz): LVS clean, Magic DRC 0, route DRC 0, antenna 0, setup WNS +0.792 ns, hold WNS +0.075 ns,
   no max-slew or max-cap violations at any corner
 - TT precheck (KLayout `ihp-sg13cmos5l` deck, pin, boundary, layer, cell-name checks): pass
 - `tdasm`: 15 examples assemble to exactly the cocotb vectors; 14 malformed sources refused
-- FPGA (not a board build): places and routes on the Tang Nano 20K at 50 MHz (`scripts/run_fpga_timing.sh`)
-- One command re-runs everything but the harden and the assembler: `scripts/run_regression.sh`
+- FPGA: places and routes on the Tang Nano 20K at 50 MHz (`scripts/run_fpga_timing.sh`); the self-test demo has run on a
+  real one (`fpga/README.md`)
+- `scripts/run_regression.sh` re-runs the suites, the injected faults, cocotb on the Verilog and the FIFO proof; the other
+  checks have their own commands (`verification.md`)
 
 ## Remaining work, in order
 
 ### A. Ship what exists
-1. Push the 8x4 work to GitHub and let the real CI run the `gds`, `precheck` and `gl_test` jobs (local runs used the
-   same steps, but not their infrastructure).
-2. Fix anything CI finds.
-3. Submit through the competition's process.
+1. ~~Push the 8x4 work to GitHub and let the real CI run.~~ Done: green on `25590ac`.
+2. Submit through the competition's process.
 
 ### B. Optional
 - ~~**Hardware halt / program-overrun guard.**~~ Done and hardened. See Build log section 13.
@@ -277,7 +284,7 @@ pins and loader, and later in cocotb on the shipped Verilog and the hardened net
   same cycle it saw SCLK rise, but µE0 samples one cycle later (everything is registered off the same decode). The
   rotation must happen on the opposite edge. That timing rule was applied from the start in the I2C test.
 - **ISA limitation found:** `EMIT_STATE`'s level is a compile-time bit, so MOSI is a fixed unrolled byte. Runtime
-  data needs a new output shift-register opcode or per-transfer reprogramming. Still open.
+  data needs a new output shift-register opcode or per-transfer reprogramming. Closed later by the transmit path, section 9.
 - **I2C master, open-drain read** (`test_i2c_master.ml`): START, 8-bit address, ACK check via a µE0 `BRANCH_COND`
   (NACK jumps to the STOP code, which is also the normal end path, with the target address asserted against the program
   length), 8 data bits via `SHIFT_IO`, master NACK, STOP. The open-drain bus is a real wired-AND in the testbench fed
@@ -505,7 +512,7 @@ Reasons and the fallback rules are in `docs/design/design_rationale.txt`, Deviat
 - `src/config.json`: `PNR_CORNERS` = all three corners (the resizer only repaired typical before);
   `GRT_RESIZER_HOLD_SLACK_MARGIN` 0.1.
 - Mutation check: two new mutants, three patterns updated to the new code; 37 of 37 caught.
-- Second 70 MHz harden (`63abd5a`): DRC, LVS and antenna clean, no slew, cap or fanout violations, hold met at every
+- Second 70 MHz harden: DRC, LVS and antenna clean, no slew, cap or fanout violations, hold met at every
   corner (fast-corner worst 0.003 ns), setup met at typical (+2.59 ns) and fast (+6.56 ns), **setup failed at slow by
   -4.23 ns** (329 endpoints). 17,720 standard cells (16,133 before) with 4,884 repair buffers; 30.6% utilization. The
   three failing groups: the clock recovery's Manchester frame-end check (a config bit, through the phase arithmetic,
@@ -551,7 +558,7 @@ Reasons are in `docs/design/design_rationale.txt`, Deviation 14.
   first regression after them failed one check, cocotb `shadow_self_check`: reading the trace view after the last pop
   showed an empty FIFO's never-written head slot, X in simulation without the reset. The view now reads 0 while the
   selected FIFO is empty.
-- **50 MHz harden (`72b9090`): closed.** Setup WNS slow +1.49 ns, typical +8.28, fast +12.20; hold slow +0.60,
+- **50 MHz harden: closed.** Setup WNS slow +1.49 ns, typical +8.28, fast +12.20; hold slow +0.60,
   typical +0.27, fast +0.09; no violations at any corner; LVS, Magic DRC, route DRC and antenna 0; no slew, cap or
   fanout violations. 24,159 standard cells (6,701 repair buffers), 2,409 flops, 43% utilization. The Magic M2.f error of
   the second 60 MHz run did not recur. TT precheck: pass (0 errors, 33 checks). Gate-level cocotb on
@@ -770,7 +777,7 @@ blueprint listed and the first build left out.
     early change that stays is taken as soon as the gap is up; 7 random runs (3000 clocks, all 8 pins, n and gap from
     0/0 to 15/255) match an independent model.
 - Mutations: 11 added to `scripts/run_tx_mutation_test.sh` (62 in all): the interval check ignored, not restarted
-  by a change, or one clock short; the bypass ignoring ; Manchester polarity inverted; the mid-bit edge half
+  by a change, or one clock short; the bypass ignoring `min_gap`; Manchester polarity inverted; the mid-bit edge half
   a clock late; a bit cell one clock long; the CRC never appended; underrun never flagged; the instruction not waiting
   for the frame; the generic emit path overwriting TP_IDL. All 11 are caught. Not mutated: the falling-edge register (Cyclesim cannot see it; the cocotb grid
   and falling-edge checks are what cover it).
@@ -850,7 +857,29 @@ blueprint listed and the first build left out.
   sent; a 10BASE-T-only port does not need it, and a partner that auto-negotiates falls back to 10BASE-T on seeing
   normal link pulses (parallel detection).
 
-## 20. Practical notes
+## 20. Proofs, re-harden, host driver, FPGA demo, sigrok and the random trial (2026-12-10 to 12-15)
+
+- **Shadow proof** (`formal/shadow/`, `scripts/run_formal_shadow.sh`): Shadow of a Drive program logs nothing, for every
+  program, configuration and input. It found two holes, both fixed in the RTL. A Manchester frame drives the pins with no
+  claim of its own, so a compare landing in the frame logged a false mismatch (Shadow of the Ethernet transmit program at
+  settle 2 or 3): the engine now raises `shadow_hold` during a frame and the comparator restarts its settle count after
+  it. And a compare already due could fire in the cycle the comparator was turned off: compares are now gated by the
+  enable. `test_shadow` covers the Ethernet program at settle 2, 3, 4 and 10, and one mutation was added (63 in all).
+- **Netlist against RTL** (`formal/eqy/`, `scripts/run_eqy.sh`): all 304 partitions proved, first on the Dec 5 harden and
+  then on the one below. How the cuts are chosen is in `verification.md`.
+- **Re-harden** after the Shadow fixes (8x4, 50 MHz): DRC, LVS and antenna clean, setup WNS +0.792 ns (slow), hold WNS
+  +0.075 ns (fast), 26,405 standard cells, 44.0% utilization, 11.0 mW, TT precheck passes. Gate-level cocotb 18 of 18,
+  and the host-driver test on its own.
+- **Host driver** (`host/tdut_host.py`): MicroPython loader for the Tiny Tapeout demo board. Its pin sequence runs in
+  cocotb at RTL and gate level; it has not run on a demo board.
+- **FPGA self-test demo** (`fpga/demo_top.v`): bitstreams for three boards, each with a control that must fail. Both Tang
+  Nano 20K files ran on Carl Karsten's board on 2026-12-14: PASS, and FAIL for the control. Details: `fpga/README.md`.
+  The fit check, rerun on the current RTL on 2026-12-24, gives 76.2, 78.6 and 80.7 MHz.
+- **sigrok** (`scripts/run_sigrok.sh`): sigrok's decoders agree with the benches on seven protocols.
+- **Random trial** (`docs/random_trial.md`): DALI, Modbus RTU and 1-Wire, drawn by drand from a list committed first. All
+  three pass with no hardware change.
+
+## 21. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.

@@ -5,13 +5,14 @@
 #   cone     part 3: the Shadow/Check bits reach no engine or comparator input (yosys, seconds)
 #   engine   part 1: every pin change of µE0 is announced by a claim or a hold (unbounded)
 #   compare  part 2: the comparator logs nothing on a wire that follows the claims (unbounded, PDR)
+#   glitch   part 2 again with the glitch filter on (unbounded, PDR)
 #   control  part 2 with the wire broken on one pin: must FAIL (the assertion can fire)
-#   dual     cross-check: the whole core, real wiring, bounded (20 clock cycles, about 15 minutes)
+#   dual     cross-check: the whole core, real wiring, bounded (12 clock cycles, about 6.5 hours)
 # Exits 0 only if every part gives the expected answer.
 cd "$(dirname "$0")/.." || exit 1
 OSS_CAD="${OSS_CAD:-$HOME/oss-cad-suite}"
 [ -f "$OSS_CAD/environment" ] || { echo "OSS CAD Suite not found at $OSS_CAD (set OSS_CAD)"; exit 1; }
-PARTS="${*:-cone engine compare control dual}"
+PARTS="${*:-cone engine compare glitch control dual}"
 eval "$(opam env --switch=hardcaml-env)"
 dune build ./test/gen_formal_shadow.exe || exit 1
 for m in engine compare dual; do

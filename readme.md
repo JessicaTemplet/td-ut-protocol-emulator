@@ -68,13 +68,16 @@ three corners, TT precheck) and the post-layout netlist passes the same cocotb b
 also runs on an FPGA as a self-contained self-test (no host, no wiring): bitstreams for the Tang Nano 20K, the ULX3S and
 the OrangeCrab, checked in simulation. The Tang Nano 20K pair has run on a real board, thanks to Carl Karsten: it
 prints PASS on its serial port, and the control prints FAIL ([`fpga/README.md`](fpga/README.md),
-[downloads](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v1)). On the Tiny
-Tapeout demo board, `host/tdut_host.py` loads and runs programs from the board's RP2 (MicroPython).
+downloads: [Tang Nano 20K with the serial line](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v2),
+[all three boards](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v1)). For the Tiny
+Tapeout demo board, `host/tdut_host.py` (MicroPython) loads and runs programs from the board's RP2. Its pin sequence
+is checked in cocotb; it has not run on a demo board yet.
 
 ## Documents
 
 * [`docs/writeup.md`](docs/writeup.md): the contest write-up.
 * [`verification.md`](verification.md): every check, its command and the latest results.
+* [`docs/random_trial.md`](docs/random_trial.md): three protocols picked by a public random beacon, and how they went.
 * [`build_log.md`](build_log.md): where the project stands, the original plan item by item, then the build log itself
   (every bug, dead end and measurement, oldest first).
 * [`docs/design/design_blueprint.txt`](docs/design/design_blueprint.txt): the original architecture, with as-built revision notes.
@@ -101,7 +104,7 @@ Tapeout demo board, `host/tdut_host.py` loads and runs programs from the board's
 | `host/` | MicroPython driver for the Tiny Tapeout demo board: loads a program, checks the checksum, starts it ([`host/README.md`](host/README.md)). |
 | `tools/tdasm/` | The assembler and program loader. |
 | `scripts/` | Regression, Verilog generation, cocotb, formal and partial-flow runners; `maglef/` regenerates the SRAM DRC abstract; `blackbox_macro_gds.py` checks our own logic's DRC with the macro interior removed. |
-| `docs/` | `writeup.md` (the contest write-up), `info.md` (the Tiny Tapeout datasheet page) and `design/` (architecture, rationale and the October design note). |
+| `docs/` | `writeup.md` (the contest write-up), `info.md` (the Tiny Tapeout datasheet page), `random_trial.md`, `img/` (figures) and `design/` (architecture, rationale and the October design note). |
 
 ## What is verified, and how
 
@@ -125,7 +128,9 @@ purpose. Details, commands and the latest numbers: [`verification.md`](verificat
 - **FPGA:** the self-test demo on three boards (simulation-checked), run on a real Tang Nano 20K (PASS, control FAIL),
   and fit and timing at 50 MHz on a Tang Nano 20K.
 
-One command reruns all but the harden and the assembler: `scripts/run_regression.sh`.
+`scripts/run_regression.sh` reruns the Cyclesim suites, the injected faults, the generated-file checks, cocotb on the
+Verilog and the FIFO proof. The harden, gate level, Shadow proof, equivalence check, assembler, sigrok and FPGA checks
+each have their own command, listed in [`verification.md`](verification.md).
 
 ![Seven protocols on the chip's pins, decoded by sigrok](docs/img/sigrok.svg)
 
@@ -136,7 +141,7 @@ Prerequisites: WSL/Linux, opam (switch `hardcaml-env` with `hardcaml`,
 Python 3.12/3.13 (or `uv`) for cocotb.
 
 ```bash
-scripts/run_regression.sh    # Cyclesim suites, Verilog generation, cocotb on the Verilog
+scripts/run_regression.sh    # Cyclesim suites, injected faults, Verilog generation, cocotb on the Verilog, FIFO proof
 ```
 
 Hardening (about an hour) uses the same commands as the Tiny Tapeout CI

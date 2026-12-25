@@ -200,14 +200,16 @@ headroom is about 4x.
 
 **What this does not claim.**
 - Receive only. There is no transmit path: `EMIT_STATE` drives a compile-time bit, so hardware stuffing / NRZI / CRC on transmit
-  needs the output shift-register opcode noted in `build_log.md`.
+  needs the output shift-register opcode noted in `build_log.md`. [Since built: Deviation 8.]
 - No per-edge resynchronisation. Sampling free-runs from the SYNC edge on a timer, so the test bit period is an exact integer
   number of clocks (32 cycles per bit, i.e. USB low speed at a 48 MHz clock); a real 1.5% tolerant link at 50 MHz would need a
   resync feature. [Since built: bit-clock recovery, Deviation 9, tracks a sender 1.5% off.]
 - Not a USB device: no handshake transmission, no token decoding, no D+/D- level handling.
 - The CAN configuration is proven on the bit pipe with generated frames, not yet as a full dual-engine program through the pins.
+  [Since built: the CAN node program, `test_tt_um_dual_can`.]
 - The blueprint's second glitch stage, windowed interval validation (rejecting edge-to-edge gaps below a minimum), is not built.
-- Manchester / 10 Mbit Ethernet phase tracking is not built.
+  [Since built: Deviation 16.]
+- Manchester / 10 Mbit Ethernet phase tracking is not built. [Since built: Deviations 11 and 16.]
 
 **Measured numbers that supersede the blueprint's estimates** (hardened, 6x4 tiles, before the bit pipe was added):
 1,926 standard cells (28,018 um^2) plus 4 SRAM macros (104,552 um^2); 0.98 mW; setup slack +8.6 ns and hold slack +0.11 ns at the
@@ -293,6 +295,7 @@ tests now check the shortest SCL high phase, which fails on the old timer (2 cyc
 **What this does not claim (yet).** Per-edge clock recovery, link-health reporting and 10 Mbit Ethernet receive (the next items
 in the design note) are not built. USB transmit is shown for handshake and data packets; a full device (enumeration, timeouts,
 bus turnaround) is not. Not yet re-hardened: area and timing with the table and the transmit pipe are unmeasured.
+[Since built and hardened: Deviations 9 to 13.]
 
 ### Deviation 9: Bit-clock recovery, and why it became a second-order loop (2026-10-24)
 
@@ -342,7 +345,7 @@ see it. A receive program must wait for the idle level before arming (`br_low 0 
 
 **Not claimed.** Link-health reporting (timing margin and CRC syndrome in the status word), Manchester decoding and
 10 Mbit Ethernet are the next items. Not re-hardened yet: the recovery and the wider profiles add flops and a 21-bit
-datapath whose timing is unmeasured.
+datapath whose timing is unmeasured. [Since built and hardened: Deviations 10, 11 and 13.]
 
 ### Deviation 10: Link-health reporting (2026-10-24)
 
@@ -508,9 +511,9 @@ the typical one, and `GRT_RESIZER_HOLD_SLACK_MARGIN` is 0.1 ns for the hold miss
 **A bug cut A exposed, which predates it.** A `PIPE_BIT` issued right after a profile switch that also resets the
 stream lost its first bit: the delayed reset landed on the same cycle as the released `PIPE_BIT`, and the reset won (a
 directed test read back 7 ones, 0xff80, instead of 8). Registering the select made the window two cycles wide, but the
-race existed since the profile table was added (commit 5439000). Fix: an interlock (`Profile_table.settling`) holds any
+race existed since the profile table was added. Fix: an interlock (`Profile_table.settling`) holds any
 pipe instruction (`PIPE_BIT`, `EMIT_TX`, the bit-pipe group) for all `select_latency` cycles after a pointer write, so
-instruction order, not cycle count, decides what runs on which profile. The banked entry on `main` (`9d7c327`) predates
+instruction order, not cycle count, decides what runs on which profile. The banked 6x4 entry predates
 the profile table, so it never had this bug and needs no backport.
 
 **What was verified.** `test_profile_switch`: a switch to a CRC16 profile with a reset, then 8 `PIPE_BIT`s on a line held
@@ -575,7 +578,8 @@ conformance. A third use falls out: check mode compares while still driving, whi
 **How it stays out of the way.** Shadow reuses the engine's own output registers as the claim: in Shadow they latch
 exactly what they latch in Drive, and `dual.ml` masks the output enables. Nothing about when an instruction executes
 depends on the mode; `advance` has no Shadow term, so Shadow(Drive(P)) gives no mismatches by construction, and the
-round-trip test checks that pcs agree on every cycle. The comparator taps a registered copy of the emit-advance, so the
+round-trip test checks that pcs agree on every cycle. [Not quite true as first built: a formal proof later found two cases
+that logged a false mismatch, both fixed, and the property is now proved. See `verification.md`, "Shadow formal proof".] The comparator taps a registered copy of the emit-advance, so the
 fetch loop, which is the 70 MHz critical path, gains one flop load and no logic. A full trace FIFO drops and counts and
 never stalls the engine it watches: a checker that perturbs the timing it checks defeats itself.
 

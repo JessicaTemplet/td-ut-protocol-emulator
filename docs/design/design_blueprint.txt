@@ -60,10 +60,10 @@ Safety 1 (No Overflow Data Loss): assert property (@(posedge clk) push && full |
 
 
 
-## As-Built Revision Notes (2026-09-30)
+## As-Built Revision Notes (2026-09-30, last point updated since)
 
 This blueprint is the original design. The design as built differs in the ways listed under "Deviations From Original
-Design" in design_rationale.txt (deviations 1 to 7). In short:
+Design" in design_rationale.txt (1 to 7 cover these notes; 8 to 16 cover what was built after them). In short:
 
 - Target process is IHP CMOS5L (ihp-sg13cmos5l), not SG13G2. Hardcaml RTL is unaffected; physical design was redone.
 - Instruction memory uses hard SRAM macros (two 512x8 per engine); the gate-count line item was replaced by measured areas.
@@ -77,4 +77,6 @@ Design" in design_rationale.txt (deviations 1 to 7). In short:
 - Hardware NRZI, bit-stuffing and CRC are built as one generic, configurable "bit pipe" (one PIPE_BIT instruction per bit;
   USB low speed and CAN are two configurations). The glitch filter is built as an N-consecutive-samples stability filter (the
   blueprint's second stage, windowed interval validation, is not). A USB low-speed receive demo runs on the dual-engine core;
-  the same program keeps up down to 8 clock cycles per bit. Receive only, no per-edge resync; see Deviation 7.
+  the same program keeps up down to 8 clock cycles per bit. See Deviation 7.
+- Built since: a transmit path (Deviation 8), per-edge resync (9), Ethernet receive and transmit (11, 16), Shadow mode (14),
+  and the glitch filter's interval check, the second stage above (16). The chip is now 8x4 tiles with six SRAM macros (15).

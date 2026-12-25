@@ -1,7 +1,7 @@
 open Hardcaml
 open Tt_core
 
-(* Data for docs/img/shadow_catch.svg (scripts/make_figures.sh).
+(* Data for docs/img/shadow_catch.svg (plotted by scripts/plot_shadow.py).
 
    The injection case of test_shadow.ml, recorded cycle by cycle: core A runs
    a program in Drive, core B runs the same program in Shadow except that one

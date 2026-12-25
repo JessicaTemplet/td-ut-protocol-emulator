@@ -28,12 +28,12 @@ change to the hardware ([`random_trial.md`](random_trial.md), and section 2).
 |---|---|
 | Programs (13) | SPI master, I2C master, UART echo, PS/2 keyboard to UART bridge, SWD host, SPI target, I2C target, CAN node (standard and extended frames), USB low-speed receive and transmit, 10 Mbit Ethernet receive and transmit, 10BASE-T link |
 | Random trial | 3 of 3 pass: DALI receiver, Modbus RTU server, 1-Wire bus master, drawn by drand from a list of 10 committed beforehand. No hardware change. sigrok's decoders agree. |
-| Hardware changes for the six late programs | None. Same RTL, same hardened layout. Ethernet transmit added one generic unit (section 2). |
+| Hardware changes for the six late programs | None. They ran on the 8x4 layout as it was already hardened. The RTL changed later for Ethernet transmit (section 2) and for the two Shadow fixes (section 3), and was hardened again. |
 | Clock | 50 MHz, timing met at all three corners (worst setup slack +0.79 ns, worst hold +0.075 ns, worst case across corners) |
 | Area | 8x4 tiles, 44.0% utilization, six IHP 512x8 SRAM macros |
 | Verification | 51 Cyclesim suites, 20 cocotb tests on the shipped Verilog (19 on the gate-level netlist), an independently written model of a 10BASE-T receiving station, an unbounded formal proof of the FIFO, an unbounded formal proof that Shadow of a Drive program logs nothing (which found two RTL bugs, both fixed), the post-layout netlist proved equivalent to the RTL (304 of 304 partitions), 63 injected hardware faults all caught. Every check and its command: [`verification.md`](../verification.md). |
 | FPGA | The self-contained self-test passes on a real Tang Nano 20K, and its control build fails, run on Carl Karsten's board through fpgas.online. Bitstreams for the ULX3S and OrangeCrab are checked in simulation only. The Verilog also meets 50 MHz on a Tang Nano 20K. |
-| Toolchain | `tdasm`, an assembler and loader with 15 example programs |
+| Toolchain | `tdasm`, an assembler and loader with 15 example programs (the 13, a second USB receive that uses the clock recovery, and the self-test) |
 | Unusual tricks | Shadow mode (the same program generates traffic *or* checks a real device against it), on-chip loopback self-test, CRC syndrome readout for locating a flipped bit, a timing-margin warning before the CRC starts failing |
 
 ## 1. Architecture
@@ -147,7 +147,7 @@ had the load checksum wrong. Neither was a hardware problem.
 register can only put it at 2 or 3, 10 ns off before anything else goes wrong, against ±11 ns in the UNH-IOL
 conformance tests (±5.5 ns in TI's guidance for the low-power variant). That spends the budget before the pads,
 the driver and the cable get a say.
-No program fixes that, so this is the one place I added hardware after the freeze: a unit whose output is an XOR
+No program fixes that, so this is the one protocol I added hardware for after the freeze: a unit whose output is an XOR
 of a rising-edge and a falling-edge register, which gives a 10 ns grid with no glitches and no clock multiplexer on
 the pad. It isn't an Ethernet block. It Manchester-encodes whatever the transmit pipe hands it, at whatever bit
 period the profile sets, so any Manchester line up to 10 Mbit/s gets the same half-clock placement. cocotb records
@@ -262,13 +262,13 @@ to send. The chip ACKs it. `scripts/run_sigrok.sh`, picture in `docs/img/sigrok.
 
 **The shipped Verilog and the gate-level netlist.** The Hardcaml simulations use a behavioral RAM and treat every
 register as rising-edge, so they can't see the real SRAM macros or the Manchester transmitter's falling-edge half.
-A cocotb bench loads and runs every program through the real pins on the exact `tt_um_dual.v` that gets hardened,
+A cocotb bench loads and runs all thirteen programs through the real pins on the exact `tt_um_dual.v` that gets hardened,
 with IHP's vendor SRAM model, and again on the post-layout netlist. The one test skipped at gate level needs 11
 link pulses (too long to simulate there); the same program runs against the lenient partner instead.
 
 **The toolchain is tested against the hardware.** Every `tdasm` example assembles to exactly the bytes in the
-cocotb vectors, which are generated from the Hardcaml programs. `scripts/run_regression.sh` reruns everything and
-fails if any committed copy is stale, so the repository can't quietly drift from what was tested.
+cocotb vectors, which are generated from the Hardcaml programs. `scripts/run_regression.sh` reruns the suites, the
+injected faults, cocotb on the Verilog and the FIFO proof, and fails if any committed copy is stale, so the repository can't quietly drift from what was tested.
 
 ## 5. Physical design
 
@@ -301,7 +301,7 @@ fails if any committed copy is stale, so the repository can't quietly drift from
   says nothing about amplitude, pulse shape, the pads or the cable. No auto-negotiation; an auto-negotiating
   partner falls back on seeing plain link pulses.
 - **FPGA: one board run.** On a Tang Nano 20K, with block RAM for the SRAM macros: 30% of the
-  LUTs, 74.7 to 76.0 MHz on three seeds (an earlier build gave 62.1, so I'd count on about 60). Open-source timing
+  LUTs, 76.2 to 80.7 MHz on three seeds (an earlier build gave 62.1, so I'd count on about 60). Open-source timing
   models, arbitrary pins, no PLL: a fit-and-timing check, not a prototype. There is also a self-contained demo
   ([`fpga/README.md`](../fpga/README.md)): a sequencer loads the loopback self-test over the chip's own loader pins and
   shows PASS on an LED, with a control build that must FAIL. Carl Karsten connected his Tang Nano 20K to
@@ -339,6 +339,7 @@ Axiom. Every piece Claude touched has a check that doesn't depend on Claude bein
 | Found RTL bugs | A finding counts only with a test that reproduces it | A whole-design review before the 70 MHz harden found the run-time pins reaching logic unsynchronized (STA's worst path started at `uio_in[3]`), now a 2-flop synchronizer. A directed test caught a race where a pipe instruction right after a profile switch lost its first bit (7 ones read back instead of 8), now an interlock | Fixed them. |
 | Found and fixed sign-off problems in the CMOS5L retarget and the hardens | LVS, Magic DRC, antenna, timing at three corners and TT precheck on every harden | The SRAM macros' power pins out of reach of the standard power generator (now drawn by hand), a Magic DRC rule beside the macros that KLayout passed, and the 0.195 ns slow-corner miss | Reviewed and approved the fixes. |
 | Wrote the documentation | Every number rechecked against the repo and the latest run before it goes in; rounded-up numbers get unrounded | Its own drift: a status summary still describing an older, smaller chip, inline code dropped from the datasheet page, an FPGA figure rounded from 74.7 up to 75 | Documentation was my weak spot: I glossed over things, Claude called me on it, and we moved the writing to Claude so it would be thorough and accurate. I review it. |
+| Made some of the commits for me; 21 of them, 2026-11-14 to 2026-12-15, carry a `Co-Authored-By: Claude` line | `git log -i --grep='co-authored-by: claude'` lists all 21 | The line overstates it. Claude Code adds it by default to the commits it makes, whoever wrote the work. On these it means Claude reviewed, corrected and committed the work, not that it co-wrote it, except where a row above says it did the writing | Didn't know the line was being added until a check before submission. I left it on those 21, because removing it would rewrite the public history that the random trial's timestamp depends on ([`random_trial.md`](random_trial.md)). Later commits leave it off, including ones Claude Code makes for me. |
 
 Neither of us caught the biggest mistake of the project. For weeks the design was built for IHP's sg13g2 process,
 not the competition's CMOS5L. I found out when I asked an unrelated question in the Tiny Tapeout Discord, and

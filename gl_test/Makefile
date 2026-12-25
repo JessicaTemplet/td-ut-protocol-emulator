@@ -4,9 +4,9 @@
 #   make GATES=yes  gate level: the hardened netlist (copy it in first, see
 #                   below) + std-cell/IO models + the vendor SRAM model
 #
-# Why this exists: the 20 Cyclesim suites simulate the behavioral Ram.create
-# path; the tape-out netlist instead instantiates two RM_IHPSG13_1P_512x8
-# hard macros per engine (Sram.create_512x16). Only this bench exercises that
+# Why this exists: the Cyclesim suites simulate the behavioral Ram.create
+# path; the tape-out netlist instead instantiates six RM_IHPSG13_1P_512x8
+# hard macros (per engine, two for instructions and one for the Shadow trace). Only this bench exercises that
 # path (byte-lane wiring, single shared address port, write-through timing).
 #
 # Needs: iverilog, cocotb (see requirements.txt), and the CMOS5L PDK

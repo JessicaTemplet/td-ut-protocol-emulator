@@ -9,6 +9,7 @@
 cd "$(dirname "$0")/.." || exit 1
 D=build/sigrok
 rm -rf "$D"; mkdir -p "$D"
+eval "$(opam env --switch=hardcaml-env)"
 dune build 2>&1 | head -20
 for t in uart spi i2c can swd ps2 usb_tx; do
   TDUT_VCD=$PWD/$D dune exec test/test_tt_um_dual_$t.exe > "$D/$t.log" 2>&1 \

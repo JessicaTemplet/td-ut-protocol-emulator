@@ -27,7 +27,7 @@ Then, from this folder:
 AXIOM=/path/to/Axiom/.axiom-bin/axiom ./test.sh
 ```
 
-`test.sh` builds `tdasm` and checks two things:
+`test.sh` builds `tdasm` and checks three things:
 
 - The fifteen examples assemble to exactly the prescale, config bytes and program words that `test/gen_vectors.ml` produces (`gl_test/*_vectors.json` in this repo). Those are the same vectors cocotb replays against the shipped Verilog and the gate-level netlist.
 - Every file in `tests/bad/` is refused with the expected error message.
@@ -116,7 +116,9 @@ The order and checksum follow `dual_loader.ml`: the prescale byte, then the conf
 
 ## Notes
 
+- Don't start a µE0 program with a timed wait (`wait_fall P T` with T above 0): the timer is armed on the way into an instruction, and nothing leads into address 0, so it never expires. Put any other instruction first, such as a `release`.
+- There is no directive for Shadow mode. Its configuration bytes are indices 25 to 29 (mode, then each engine's settle delay, `lib/profile_table.ml`): append them to `cfg` in the vectors JSON, or have the program write them with `cfg_wr`.
 - The instruction encodings follow `lib/engine.ml`, `lib/protocol_engine.ml` and `lib/dual_loader.ml`. If the ISA changes, update `tdasm.ax` and regenerate the vectors; `test.sh` fails until they agree.
 - The generated JSON and load scripts are plain data, so nothing else in this repo needs Axiom installed.
-- `tdasm` was first written against Axiom 0.7.5, then ported to 0.7.8. The port needed three changes: `cond` was replaced by a multi-branch `if`, `for` loops became `(for i in 0..n ...)`, and `strConcat`/`vecNewRef` were renamed or removed. The ported version produces byte-identical listings, JSON and load scripts for all three examples.
+- `tdasm` was first written against Axiom 0.7.5, then ported to 0.7.8. The port needed three changes: `cond` was replaced by a multi-branch `if`, `for` loops became `(for i in 0..n ...)`, and `strConcat`/`vecNewRef` were renamed or removed. The ported version produces byte-identical listings, JSON and load scripts for the three examples that existed then.
 - Ported to 0.7.9 with Axiom's `scripts/migrate-route-b.py` (grouped `(let (...) body)` became block-local `(let name value)` declarations, and the `Asm` constructor names its fields), then `axiom fmt`. By hand: `cast` became `as`, and `readFile` now answers a `Result`. Built with the `v0.7.9` tag, with `stable` at `e1d0a23e`, and with a `windows/ci-job` build, it gives byte-identical listings, JSON, load scripts, error messages and exit codes to the 0.7.8 build for every example and every `tests/bad` source. 0.7.8 cannot build the ported source.
