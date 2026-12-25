@@ -305,12 +305,12 @@ injected faults, cocotb on the Verilog and the FIFO proof, and fails if any comm
   models, arbitrary pins, no PLL: a fit-and-timing check, not a prototype. There is also a self-contained demo
   ([`fpga/README.md`](../fpga/README.md)): a sequencer loads the loopback self-test over the chip's own loader pins and
   shows PASS on an LED, with a control build that must FAIL. Carl Karsten connected his Tang Nano 20K to
-  fpgas.online so I could run both remotely: the normal file showed PASS and the control showed FAIL. In a
-  [15-second clip](img/fpga_pass.mp4) of the normal file the status LED blinks at 0.805 Hz, the PASS rate (FAIL would be
-  6.44). The webcam overexposes the LEDs, so I also added a
-  serial line per run and ran it again: the normal file printed `PASS chk=ok done=1 ok=1` on every line read, 752
-  runs, and the control printed `FAIL chk=ok done=1 ok=0` from its first run. It is the self-test only, at 27 MHz,
-  not a protocol against outside hardware.
+  fpgas.online so I could run both remotely. Over the webcam the LEDs washed each other out, and by eye I couldn't be
+  sure which ones were blinking. So I added a serial line per run and ran it again: the normal file printed
+  `PASS chk=ok done=1 ok=1` on every line read, 752 runs, and the control printed `FAIL chk=ok done=1 ok=0` from its first run. The blink rates came later, from
+  going through a [15-second clip](img/fpga_pass.mp4) of the normal file frame by frame: the status LED blinks at
+  0.805 Hz, the PASS rate (FAIL would be 6.44). It is the self-test only, at 27 MHz, not a protocol against outside
+  hardware.
 - **This is simulation and gate-level evidence, not silicon.** The chip hasn't been fabricated.
 
 ## 7. Using it

@@ -874,7 +874,8 @@ blueprint listed and the first build left out.
   cocotb at RTL and gate level; it has not run on a demo board.
 - **FPGA self-test demo** (`fpga/demo_top.v`): bitstreams for three boards, each with a control that must fail. Both Tang
   Nano 20K files ran on Carl Karsten's board on 2026-12-14: PASS, and FAIL for the control. Details: `fpga/README.md`.
-  A clip of the PASS run (`docs/img/fpga_pass.mp4`) shows the status LED at 0.805 Hz, the rate the RTL sets for PASS.
+  The LEDs could not be read by eye over the webcam, so the result comes from the serial line. A clip of the PASS run
+  (`docs/img/fpga_pass.mp4`), timed frame by frame later, has the status LED at 0.805 Hz, the rate the RTL sets for PASS.
   The fit check, rerun on the current RTL on 2026-12-24, gives 76.2, 78.6 and 80.7 MHz.
 - **sigrok** (`scripts/run_sigrok.sh`): sigrok's decoders agree with the benches on seven protocols.
 - **Random trial** (`docs/random_trial.md`): DALI, Modbus RTU and 1-Wire, drawn by drand from a list committed first. All

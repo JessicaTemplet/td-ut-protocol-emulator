@@ -91,9 +91,9 @@ from `scripts/run_fpga_demo.sh all`, open-source timing models):
 
 **Run on a real Tang Nano 20K** on 2026-12-14, thanks to Carl Karsten, who connected his board to
 [fpgas.online](https://fpgas.online/) (pi21, at Pumping Station: One in Chicago). Both release bitstreams were loaded
-into SRAM with `openFPGALoader` on the board's Raspberry Pi and watched over the site's camera. The normal file showed
-the PASS pattern: ok and done steady on, err off, status and alive blinking. The control file changed the pattern to
-FAIL.
+into SRAM with `openFPGALoader` on the board's Raspberry Pi and watched over the site's camera. The camera overexposes
+the LEDs and they wash each other out, so by eye it was not possible to be sure which ones were blinking. That is why
+the demo was rerun with the result printed on the serial port (below).
 
 ![The PASS pattern on the real board](../docs/img/fpga_pass.gif)
 
@@ -102,18 +102,18 @@ FAIL.
 one glow, the camera overexposes them), err off, alive blinking at half the rate. The purple board beside it in the clip
 is a Tiny Tapeout demo board on the same rig; it is not running this design.*
 
-The blink rates come from the clip, timing each LED's brightness edges at 30 frames per second:
+The blink rates were worked out later from the clip, timing each LED's brightness edges frame by frame (30 per second):
 
 | LED | Measured | Expected at 27 MHz |
 |---|---|---|
 | status | 0.805 Hz | 0.805 Hz for PASS (2^25 clocks); FAIL would be 6.44 Hz |
 | alive | 0.403 Hz | 0.402 Hz (toggles once per rerun) |
 
-There is no clip of the control.
+There is no clip of the control; the evidence for its FAIL is the serial output.
 
-The same evening the `fpga-demo-v2` bitstreams, which also print the result on the serial port, were run the same
-way and read on the Pi. The normal file printed lines like these, with every line read saying PASS, up to run 02EF
-(752 runs since it was loaded):
+The rerun, the same evening, used the `fpga-demo-v2` bitstreams, which also print the result on the serial port,
+loaded the same way and read on the Pi. The normal file printed lines like these, with every line read saying PASS,
+up to run 02EF (752 runs since it was loaded):
 
 ```
 run 02EE: PASS chk=ok done=1 ok=1
