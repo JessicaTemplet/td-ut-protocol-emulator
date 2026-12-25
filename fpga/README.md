@@ -93,7 +93,23 @@ from `scripts/run_fpga_demo.sh all`, open-source timing models):
 [fpgas.online](https://fpgas.online/) (pi21, at Pumping Station: One in Chicago). Both release bitstreams were loaded
 into SRAM with `openFPGALoader` on the board's Raspberry Pi and watched over the site's camera. The normal file showed
 the PASS pattern: ok and done steady on, err off, status and alive blinking. The control file changed the pattern to
-FAIL. The camera overexposes the LEDs, so the blink rates were not measured.
+FAIL.
+
+![The PASS pattern on the real board](../docs/img/fpga_pass.gif)
+
+*The normal file on the Tang Nano 20K, from the site's camera (full 15 s clip:
+[`fpga_pass.mp4`](../docs/img/fpga_pass.mp4)). From the USB end up: status blinking, ok and done steady (they merge into
+one glow, the camera overexposes them), err off, alive blinking at half the rate. The purple board beside it in the clip
+is a Tiny Tapeout demo board on the same rig; it is not running this design.*
+
+The blink rates come from the clip, timing each LED's brightness edges at 30 frames per second:
+
+| LED | Measured | Expected at 27 MHz |
+|---|---|---|
+| status | 0.805 Hz | 0.805 Hz for PASS (2^25 clocks); FAIL would be 6.44 Hz |
+| alive | 0.403 Hz | 0.402 Hz (toggles once per rerun) |
+
+There is no clip of the control.
 
 The same evening the `fpga-demo-v2` bitstreams, which also print the result on the serial port, were run the same
 way and read on the Pi. The normal file printed lines like these, with every line read saying PASS, up to run 02EF

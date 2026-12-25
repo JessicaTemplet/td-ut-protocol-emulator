@@ -68,6 +68,7 @@ three corners, TT precheck) and the post-layout netlist passes the same cocotb b
 also runs on an FPGA as a self-contained self-test (no host, no wiring): bitstreams for the Tang Nano 20K, the ULX3S and
 the OrangeCrab, checked in simulation. The Tang Nano 20K pair has run on a real board, thanks to Carl Karsten: it
 prints PASS on its serial port, and the control prints FAIL ([`fpga/README.md`](fpga/README.md),
+[video](docs/img/fpga_pass.mp4),
 downloads: [Tang Nano 20K with the serial line](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v2),
 [all three boards](https://github.com/JessicaTemplet/td-ut-protocol-emulator/releases/tag/fpga-demo-v1)). For the Tiny
 Tapeout demo board, `host/tdut_host.py` (MicroPython) loads and runs programs from the board's RP2. Its pin sequence
