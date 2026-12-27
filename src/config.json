@@ -4,6 +4,8 @@
     "flow": "Classic",
     "substituting_steps": { "OpenROAD.STAMidPNR*": null }
   },
+  "//synth": "Pinned to what every earlier harden used. LibreLane 3.1.0 changed the default from AREA 0 to DELAY 4, which on this design gave 29,654 standard cells instead of 26,405 and +0.138 ns worst setup slack instead of +0.792 (commit 0473fdc).",
+  "SYNTH_STRATEGY": "AREA 0",
   "RUN_CTS": 1,
   "CLOCK_PORT": "clk",
   "//": "period is in ns; 20ns == 50MHz, matching info.yaml's clock_hz. Third rung of the 70 / 60 / 50 MHz ladder (design_rationale Deviation 13): 70 MHz failed setup at the slow corner by 4.23 ns, 60 MHz by 2.73 ns after two bit-exact cuts, on the clock recovery's phase-update loop, a true feedback loop that cannot take a pipeline register without changing how the receiver tracks. Neither Ethernet (5 clocks a bit, measured at 50 MHz on this RTL) nor USB low speed (33 clocks a bit) needs more.",
