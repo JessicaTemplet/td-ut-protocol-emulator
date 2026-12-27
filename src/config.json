@@ -1,4 +1,9 @@
 {
+  "//meta": "LibreLane 3.1.0 workaround: its mid-PnR timing report script (openroad/sta/corner.tcl) dropped the -corner option, so report_power fails with STA-0103 when PNR_CORNERS lists more than one corner. STAMidPNR only writes reports: placement, CTS and routing still optimize against all three PNR_CORNERS, and signoff STA (STAPostPNR) still runs. Remove once LibreLane fixes it.",
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": { "OpenROAD.STAMidPNR*": null }
+  },
   "RUN_CTS": 1,
   "CLOCK_PORT": "clk",
   "//": "period is in ns; 20ns == 50MHz, matching info.yaml's clock_hz. Third rung of the 70 / 60 / 50 MHz ladder (design_rationale Deviation 13): 70 MHz failed setup at the slow corner by 4.23 ns, 60 MHz by 2.73 ns after two bit-exact cuts, on the clock recovery's phase-update loop, a true feedback loop that cannot take a pipeline register without changing how the receiver tracks. Neither Ethernet (5 clocks a bit, measured at 50 MHz on this RTL) nor USB low speed (33 clocks a bit) needs more.",
