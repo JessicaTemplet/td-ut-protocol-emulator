@@ -1,12 +1,12 @@
 # Build log: TD-µT protocol emulator (Tiny Tapeout, IHP CMOS5L)
 
-## Current status (2026-12-24)
+## Current status (2026-12-28)
 
 - **Target:** `tt_um_dual`, IHP `ihp-sg13cmos5l`, 8x4 tiles, 50 MHz. Deadline **2027-01-18**.
-- **Size:** 26,405 standard cells (2,578 flops, 7,147 repair buffers) + 6 SRAM macros, 44.0% utilization, 11.0 mW.
-- **Timing:** met at all three corners. Worst setup +0.792 ns (slow), worst hold +0.075 ns (fast).
-- **Sign-off:** Magic DRC 0, route DRC 0, LVS clean, antenna 0, TT precheck pass. CI (`gds`, `precheck`, `gl_test`,
-  `viewer`, `docs`) passes on `25590ac`.
+- **Size:** 29,654 standard cells (2,578 flops, 6,009 repair buffers) + 6 SRAM macros, 47.5% utilization, 13.9 mW.
+- **Timing:** met at all three corners. Worst setup +0.138 ns (slow), worst hold +0.049 ns (fast).
+- **Sign-off:** Magic DRC 0, route DRC 0, LVS clean, antenna 0, TT precheck pass on the `ttihp27a` release. CI
+  (`gds`, `precheck`, `gl_test`, `docs`) passes on `0473fdc`.
 - **Tests:** 51 Cyclesim suites; 63 of 63 injected faults caught; cocotb 20 of 20 on the shipped Verilog, 19 of 19
   on the gate-level netlist (one too long for gate level, skipped); formal proofs of the FIFO and of Shadow; the netlist
   proved equivalent to the RTL; FPGA fit at 50 MHz.
@@ -30,9 +30,9 @@ Reasons behind the larger changes of direction are in `docs/design/design_ration
 | 5 | Formal verification of the FIFO | **Done for the FIFO** | SymbiYosys unbounded proof (PDR) of order/flags/drop semantics and pop-/push-liveness, with covers; plus a bounded-exhaustive check of all 4^10 sequences. System-level "no deadlock" across both engines is directed simulation on top of the proved FIFO contract. |
 | 6 | Hardware NRZI / bit-stuffing / CRC, then glitch filter | **Done** | `lib/bitpipe.ml`: one configurable unit, one `PIPE_BIT` instruction per bit (USB low speed and CAN are two configurations); `lib/glitch_filter.ml`: N-consecutive-samples filter. Checked against an independent transmitter, real USB vectors (SETUP token, GET_DESCRIPTOR CRC16), 300 random USB packets, 300 random CAN frames, all single-bit corruptions. Second stage (interval check, `min_gap` in profile byte 15) added later, see Build log section 19. |
 | 7 | Demonstrate one high-speed protocol (USB low-speed or CAN) | **Done (USB low speed, receive)** | A four-instruction loop receives USB low-speed packets on the dual-engine core, through the real pins and in cocotb on the shipped Verilog. The same program keeps up down to 8 cycles per bit (6.25 Mbit/s at 50 MHz). Since then: USB transmit, per-edge resync (clock recovery), CAN, and 10 Mbit Ethernet receive and transmit. |
-| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. Current (8x4, everything in): 26,405 standard cells + 6 macros, 44.0% utilization, setup WNS +0.792 ns, hold WNS +0.075 ns, all checks clean (Build log section 20). |
+| 8 | Final synthesis and gate-budget check | **Done, with the bit pipe** | Re-hardened with the bit pipe in, then electrical-rule cleanup: 4,018 standard cells + 4 macros against a ~24k budget (1,926 before the bit pipe). LVS, Magic DRC, route DRC and antenna 0; setup WNS +7.3 ns, hold WNS +0.057 ns; 0 max-slew, max-cap and max-fanout at every corner; TT precheck passes on the new GDS. Current (8x4, everything in): 29,654 standard cells + 6 macros, 47.5% utilization, worst setup slack +0.138 ns, worst hold slack +0.049 ns, all checks clean (Build log section 21). |
 | 9 | Freeze the tape-out target | **Done** | `tt_um_dual`. `tt_um_template` and `tt_um_system` are still generated (into `build/`) as tested fallbacks. |
-| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. The 8x4 version is on GitHub and CI is green on it (`25590ac`: gds, precheck, gl_test, viewer, docs). Remaining: submit. |
+| 10 | Submission packaging | **Mostly done** | `info.yaml`, docs, pinout, CI workflow, README exist. The 8x4 version is on GitHub and CI is green on it with the `ttihp27a` release (`0473fdc`: gds, precheck, gl_test, docs). Remaining: submit. |
 
 ## Verified so far
 
@@ -46,8 +46,8 @@ Reasons behind the larger changes of direction are in `docs/design/design_ration
   19 of 19, with the strict 10BASE-T link test skipped (11 link pulses is too long at gate level)
 - An independently written model of a 10BASE-T receiving station checking the transmitted line in cocotb
 - sigrok's decoders on seven protocol suites (10 of 10 checks) and on the random trial (11 of 11)
-- Physical (8x4, 50 MHz): LVS clean, Magic DRC 0, route DRC 0, antenna 0, setup WNS +0.792 ns, hold WNS +0.075 ns,
-  no max-slew or max-cap violations at any corner
+- Physical (8x4, 50 MHz): LVS clean, Magic DRC 0, route DRC 0, antenna 0, worst setup slack +0.138 ns, worst hold slack
+  +0.049 ns, no max-slew, max-cap or max-fanout violations at any corner
 - TT precheck (KLayout `ihp-sg13cmos5l` deck, pin, boundary, layer, cell-name checks): pass
 - `tdasm`: 15 examples assemble to exactly the cocotb vectors; 14 malformed sources refused
 - FPGA: places and routes on the Tang Nano 20K at 50 MHz (`scripts/run_fpga_timing.sh`); the self-test demo has run on a
@@ -58,7 +58,7 @@ Reasons behind the larger changes of direction are in `docs/design/design_ration
 ## Remaining work, in order
 
 ### A. Ship what exists
-1. ~~Push the 8x4 work to GitHub and let the real CI run.~~ Done: green on `25590ac`.
+1. ~~Push the 8x4 work to GitHub and let the real CI run.~~ Done: green on `25590ac`, then on `0473fdc` with `ttihp27a`.
 2. Submit through the competition's process.
 
 ### B. Optional
@@ -87,7 +87,7 @@ Every RTL change above ended with the full loop: regression, harden, precheck, g
 ## Reproducing
 
 See `readme.md`: prerequisites, `scripts/run_regression.sh`, the hardening commands, and the pinned tool versions
-(tt-support-tools branch `ihp-sg13cmos5l`, LibreLane 3.1.0.dev3, PDK via the pinned IHP-Open-PDK commit).
+(tt-support-tools `main`, LibreLane 3.1.0, which fetches its own IHP-Open-PDK build).
 
 
 ---
@@ -866,7 +866,7 @@ blueprint listed and the first build left out.
   it. And a compare already due could fire in the cycle the comparator was turned off: compares are now gated by the
   enable. `test_shadow` covers the Ethernet program at settle 2, 3, 4 and 10, and one mutation was added (63 in all).
 - **Netlist against RTL** (`formal/eqy/`, `scripts/run_eqy.sh`): all 304 partitions proved, first on the Dec 5 harden and
-  then on the one below. How the cuts are chosen is in `verification.md`.
+  then on the one below (and later on the final layout, section 21). How the cuts are chosen is in `verification.md`.
 - **Re-harden** after the Shadow fixes (8x4, 50 MHz): DRC, LVS and antenna clean, setup WNS +0.792 ns (slow), hold WNS
   +0.075 ns (fast), 26,405 standard cells, 44.0% utilization, 11.0 mW, TT precheck passes. Gate-level cocotb 18 of 18,
   and the host-driver test on its own.
@@ -881,7 +881,45 @@ blueprint listed and the first build left out.
 - **Random trial** (`docs/random_trial.md`): DALI, Modbus RTU and 1-Wire, drawn by drand from a list committed first. All
   three pass with no hardware change.
 
-## 21. Practical notes
+## 21. Moving to Tiny Tapeout's `ttihp27a` release (2026-12-27)
+
+- **Why.** The submission form asks for the hosted `ttihp27a` precheck. CI was still on `tt-gds-action@ihp-cmos5l`, the
+  branch the CMOS5L template used in October; Tiny Tapeout has since moved CMOS5L into its main tools. The two workflow
+  files now match the current template, apart from the `gl_test` folder and `viewer` running only on `master`.
+- **First run failed after 4 minutes:** `[STA-0103] -scene keyword required with multi-scene analysis`, in the first
+  mid-flow timing report. LibreLane 3.1.0's `sta/corner.tcl` calls `report_power` without naming a corner, which fails
+  when `PNR_CORNERS` lists more than one; 3.1.0.dev3 named it. 3.1.1 still has the bug.
+- **Workaround:** `meta.substituting_steps` in `src/config.json` removes the four `OpenROAD.STAMidPNR` steps. They only
+  write reports. Placement, clock tree and routing still use all three corners, and the final timing check still runs.
+- **Result** ([run](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/runs/52107537247)):
+  DRC, LVS and antenna clean, no slew, cap or fanout violations, precheck passes, gate-level cocotb 19 of 19 (the strict
+  link test skipped, as before). Same RTL, new tools:
+
+  | | 2026-12-10 | 2026-12-27 |
+  |---|---|---|
+  | Worst setup slack (slow corner) | +0.792 ns | +0.138 ns |
+  | Worst hold slack (fast corner) | +0.075 ns | +0.049 ns |
+  | Max-fanout warnings | 4 | 0 |
+  | Standard cells | 26,405 | 29,654 |
+  | Utilization | 44.0% | 47.5% |
+  | Power | 11.0 mW | 13.9 mW |
+
+- **The margin is thinner.** The worst setup path still starts at `q_n`, the Manchester transmitter's falling-edge
+  register, and now ends at `uo_out[7]`, the debug mirror of the pins. The XOR that the RTL puts last is no longer last
+  on that path: synthesis moved logic behind it. The worst path ending at a `uio` pin has +0.552 ns.
+- **The new default synthesis recipe stays.** LibreLane 3.1.0 also changed `SYNTH_STRATEGY`'s default from `AREA 0` to
+  `DELAY 4`, and `src/config.json` never set it. To see whether that was what cost the margin, commit `946882c` (branch
+  `ttihp27a-test`) pinned `AREA 0` again. It gave fewer cells (25,725) but missed setup at the slow corner by 1.429 ns
+  (5 violations), and the
+  [run](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/runs/52124339920) failed. So the recipe is not
+  what made the margin thinner, and the default is kept.
+- **Netlist against RTL**, rerun on this layout: all 304 partitions proved, after two fixes to how the setup pairs
+  registers. The new netlist has buffers after 277 registers, and the setup kept the buffer's net name instead of the
+  register's, so the proof got stuck; `formal/eqy/tt_um_dual.eqy` now hides those names. Then 9 partitions failed, because
+  the netlist flop called `_112` holds the RTL register `_2518`; it is now paired explicitly in `scripts/run_eqy.sh`, as
+  `_108` already was. Each pairing is itself proved.
+
+## 22. Practical notes
 
 - Dune quirk: `lib/tt_core.ml` shares its name with the library, which suppresses automatic submodule aliasing, so
   sibling modules need explicit `module X = X` lines in `tt_core.ml`.

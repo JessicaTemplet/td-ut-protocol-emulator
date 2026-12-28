@@ -20,7 +20,8 @@ occur together and spurious failures follow. These rules cut only at:
   * explicit GOLD=GATE pairs for registers synthesis renamed. Names are only
     hints: yosys can leave an RTL net's name on a different flop. Here the
     netlist flop called `_108` holds the RTL register `_2619` (its next state is
-    `_2619`'s, and the RTL's combinational `_108` is inlined into `_109`).
+    `_2619`'s, and the RTL's combinational `_108` is inlined into `_109`), and
+    in the 2026-12-27 layout the one called `_112` holds `_2518`.
 
 Every match is itself a proof obligation, so a wrong pairing can only make a
 partition fail, never make a wrong netlist pass.
@@ -80,8 +81,11 @@ def main():
 
     pairs, unpaired = {}, []
     for g, n in hints.items():
-        if g not in gold_names or n not in gate_names:
-            sys.exit(f"hint {g}={n}: {g} is not an RTL flop or {n} is not a gate flop")
+        if g not in gold_names:
+            sys.exit(f"hint {g}={n}: {g} is not an RTL flop")
+        if n not in gate_names:  # a layout where synthesis kept the RTL name
+            print(f"# hint {g}={n} not needed: no gate flop is called {n}", file=sys.stderr)
+            continue
         pairs[g] = n
     hinted = set(hints.values())
     for n in sorted(gate_names - hinted):

@@ -19,7 +19,9 @@ opt_clean -purge
 
 # gate = the post-layout netlist, cells from the CMOS5L liberty file.
 # Flatten, then drop the cell-pin aliases (_34102_.Q) so the surviving net
-# names are the RTL's own, and remove buffers the router added.
+# names are the RTL's own, and remove buffers the router added. Synthesis nets
+# (_08349_; the RTL has none of that form) are hidden too, or a buffered
+# register would keep its buffer's name instead of its RTL one.
 [gate]
 read_liberty -ignore_miss_func -ignore_miss_dir stdcell.lib
 read_verilog sram_bb.v
@@ -27,6 +29,7 @@ read_verilog gate.v
 prep -top tt_um_dual
 flatten
 rename -hide w:*.*
+rename -hide w:_?????_
 opt_clean -purge
 
 [match tt_um_dual]

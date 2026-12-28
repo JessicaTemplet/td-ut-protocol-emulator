@@ -145,20 +145,17 @@ Python 3.12/3.13 (or `uv`) for cocotb.
 scripts/run_regression.sh    # Cyclesim suites, injected faults, Verilog generation, cocotb on the Verilog, FIFO proof
 ```
 
-Hardening (about an hour) uses the same commands as the Tiny Tapeout CI
-(`TinyTapeout/tt-gds-action@ihp-cmos5l`):
+Hardening (just under two hours in CI) uses the same commands as the Tiny Tapeout CI
+(`TinyTapeout/tt-gds-action@ttihp27a`):
 
 ```bash
-git clone -b ihp-sg13cmos5l https://github.com/TinyTapeout/tt-support-tools tt
+git clone https://github.com/TinyTapeout/tt-support-tools tt
 python3 -m venv venv && source venv/bin/activate
-pip install librelane==3.1.0.dev3 -r tt/requirements.txt
-# PDK: NOT via ciel. Check out IHP-Open-PDK `dev` at the commit pinned in
-# tt-gds-action's install_sg13cmos5l.sh into $PDK_ROOT/ihp-sg13cmos5l
-export PDK_ROOT=$HOME/ttsetup/pdk_cmos5l PDK=ihp-sg13cmos5l LIBRELANE_TAG=3.1.0.dev3
+pip install librelane==3.1.0 -r tt/requirements.txt   # LibreLane fetches the PDK itself
 scripts/run_main.sh          # regenerates src/tt_um_dual.v
-python3 tt/tt_tool.py --create-user-config --ihp
-python3 tt/tt_tool.py --harden --ihp
-python3 tt/tt_tool.py --create-tt-submission --ihp
+python3 tt/tt_tool.py --create-user-config --pdk ihp-sg13cmos5l
+python3 tt/tt_tool.py --harden --pdk ihp-sg13cmos5l
+python3 tt/tt_tool.py --create-tt-submission --pdk ihp-sg13cmos5l
 ```
 
 ## Things worth knowing

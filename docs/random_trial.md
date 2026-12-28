@@ -72,7 +72,10 @@ pick 3: 1-Wire bus master
 | 9 | Modbus RTU | **Pass** | 262 / 91 | `test_tt_um_dual_modbus`, 12 checks | `uart` and `modbus`, 3 checks |
 | 0 | 1-Wire | **Pass** | 400 / 33 | `test_tt_um_dual_onewire`, 22 checks | `onewire_link`, `onewire_network` and `uart`, 4 checks |
 
-`git diff ec42346 -- lib/ src/ bin/` is empty. The programs live in the tests, the same way as the other protocols'
+`git diff ec42346 a09ca52 -- lib/ src/ bin/` is empty; `a09ca52` (2026-12-25) is well after the trial's work was
+finished. Since then one file there has changed: `src/config.json`, on 2026-12-27, a build setting that gets round a
+LibreLane 3.1.0 bug (`build_log.md`, section 21). The hardware description is still the same:
+`git diff ec42346 -- lib/ bin/ src/tt_um_dual.v` is empty. The programs live in the tests, the same way as the other protocols'
 programs, and each test file says how its program works. `scripts/run_sigrok_trial.sh` reruns the three tests,
 records their pins, and runs the sigrok checks (11 of 11 pass, sigrok-cli 0.7.2, libsigrokdecode 0.5.3).
 
