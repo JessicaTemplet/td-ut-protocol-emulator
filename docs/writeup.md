@@ -35,6 +35,7 @@ change to the hardware ([`random_trial.md`](random_trial.md), and section 2).
 | FPGA | The self-contained self-test passes on a real Tang Nano 20K, and its control build fails, run on Carl Karsten's board through fpgas.online. Bitstreams for the ULX3S and OrangeCrab are checked in simulation only. The Verilog also meets 50 MHz on a Tang Nano 20K. |
 | Toolchain | `tdasm`, an assembler and loader with 15 example programs (the 13, a second USB receive that uses the clock recovery, and the self-test) |
 | Unusual tricks | Shadow mode (the same program generates traffic *or* checks a real device against it), on-chip loopback self-test, CRC syndrome readout for locating a flipped bit, a timing-margin warning before the CRC starts failing |
+| How it was built | The architecture and most of the RTL and tests are mine. Claude (through Claude Code) wrote most of the documentation and the `tdasm` assembler, reviewed and corrected the tests, and helped find bugs and fix sign-off problems; every piece Claude touched has a check that doesn't depend on Claude being right ([section 8](#8-how-it-was-built-and-how-ai-tools-were-used)). |
 
 ## 1. Architecture
 
