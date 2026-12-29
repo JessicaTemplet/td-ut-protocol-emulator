@@ -9,6 +9,7 @@ Entry for Jane Street's open-source protocol emulator ASIC challenge (Tiny Tapeo
 tiles, 50 MHz). Written in [Hardcaml](https://github.com/janestreet/hardcaml); the shipped Verilog is generated.
 
 [![gds](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml/badge.svg)](https://github.com/JessicaTemplet/td-ut-protocol-emulator/actions/workflows/gds.yaml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25735203.svg)](https://doi.org/10.5281/zenodo.25735203)
 Latest local results: [`verification.md`](verification.md#latest-results).
 
 ![The hardened 8x4 layout](docs/img/layout.png)
@@ -198,6 +199,8 @@ python3 tt/tt_tool.py --create-tt-submission --pdk ihp-sg13cmos5l
   [`ihp-sg13cmos5l`](https://github.com/IHP-GmbH/IHP-Open-PDK) PDK.
 
 To cite this project, use GitHub's "Cite this repository" button (from [`CITATION.cff`](CITATION.cff)).
+The DOI [10.5281/zenodo.25735203](https://doi.org/10.5281/zenodo.25735203) always leads to the newest archived release;
+v1.0.0 itself is [10.5281/zenodo.25735204](https://doi.org/10.5281/zenodo.25735204).
 
 ## AI Usage Disclosure
 

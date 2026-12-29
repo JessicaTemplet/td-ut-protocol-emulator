@@ -15,6 +15,14 @@ authors:
   - family-names: Templet
     given-names: Jessica
     orcid: "https://orcid.org/0009-0009-1513-729X"
+doi: 10.5281/zenodo.25735203
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25735203
+    description: "All archived versions (leads to the newest)"
+  - type: doi
+    value: 10.5281/zenodo.25735204
+    description: "Version 1.0.0"
 repository-code: "https://github.com/JessicaTemplet/td-ut-protocol-emulator"
 license: Apache-2.0
 keywords:
